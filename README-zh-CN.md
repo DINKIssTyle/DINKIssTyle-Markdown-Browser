@@ -135,12 +135,28 @@ DKST Markdown Browser 利用本地 LLM 提供 AI 助手功能，如需设置或�
 
 ### 先决条件
 
-- **Go**：版本 1.23 或更高
-- **Wails**：版本 v3.0.0-beta.3（Wails 3 目前为预发布版）
+- **Go**：版本 1.25 或更高
+- **Wails** — Wails CLI v3.1.0 / Go `github.com/wailsapp/wails/v3` v3.0.0-beta.6
 - **Node.js**：版本 18 或更高（包含 npm）
 - **CGO 工具**：编译原生代码所需的工具（例如 GCC 或 Clang）
 
 ### 从源码构建
+
+#### 在 macOS 上构建所有平台的应用
+
+在安装了 Go 1.25 或更高版本、Wails CLI v3、npm、Xcode 26+、Android SDK/NDK、JDK 17 或更高版本以及 Docker（BuildKit）的 Mac 上运行以下命令。
+
+```bash
+./build-all.sh
+```
+
+脚本依次构建 macOS 通用版、Windows x64、Linux x64、iOS/iPadOS 模拟器应用和 Android 通用 APK。构建产物保存在 `dist/<平台>/`，日志保存在 `dist/logs/`。如果某个平台构建失败，脚本会继续构建其他平台，并在最后返回非零退出码。运行 `./build-all.sh --help` 可查看签名和架构选项。
+
+```bash
+./build-all.sh --dry-run
+./build-all.sh windows linux
+IOS_MODE=ipa ANDROID_FORMAT=aab ./build-all.sh ios android
+```
 
 #### macOS
 macOS 构建脚本会生成通用二进制文件（如果选择）并处理应用程序包 (`.app`)。

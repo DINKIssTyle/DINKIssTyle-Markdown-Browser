@@ -1,0 +1,12 @@
+# syntax=docker/dockerfile:1
+FROM golang:1.25-bookworm AS builder
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=1 go build -tags production,gtk3 -trimpath -buildvcs=false -ldflags="-s -w" -o /out/browser .
+
+FROM scratch
+COPY --from=builder /out/browser /browser

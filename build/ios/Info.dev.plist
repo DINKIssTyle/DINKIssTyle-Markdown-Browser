@@ -9,7 +9,7 @@
 		<key>CFBundleGetInfoString</key>
 		<string>DKST Markdown Browser</string>
 		<key>CFBundleIdentifier</key>
-		<string>com.dinkisstyle.mdbrowser.dev</string>
+		<string>com.dinkisstyle.mdbrowser</string>
 		<key>CFBundleName</key>
 		<string>DKST Markdown Browser (Dev)</string>
 		<key>CFBundlePackageType</key>

@@ -140,12 +140,28 @@ Run the executable and follow the installation link at the bottom of the start p
 
 ### Prerequisites
 
-- **Go**: Version 1.23 or higher
-- **Wails**: Version v3.0.0-beta.3 (Wails 3 is currently pre-release)
+- **Go**: Version 1.25 or higher
+- **Wails** — Wails CLI v3.1.0 / Go `github.com/wailsapp/wails/v3` v3.0.0-beta.6
 - **Node.js**: Version 18 or higher (including npm)
 - **CGO Tools**: Required for native compilation (e.g., GCC or Clang)
 
 ### Building from Source
+
+#### Build all platforms from macOS
+
+Run the following command on a Mac with Go 1.25+, Wails CLI v3, npm, Xcode 26+, Android SDK/NDK, JDK 17+ and Docker with BuildKit.
+
+```bash
+./build-all.sh
+```
+
+The script builds macOS Universal, Windows x64, Linux x64, an iOS/iPadOS simulator app and a universal Android APK in sequence. Outputs go to `dist/<platform>/` and logs to `dist/logs/`. If a target fails, the script continues and exits with a nonzero status. Use `./build-all.sh --help` for signing and architecture options.
+
+```bash
+./build-all.sh --dry-run
+./build-all.sh windows linux
+IOS_MODE=ipa ANDROID_FORMAT=aab ./build-all.sh ios android
+```
 
 #### macOS
 The macOS build script generates a universal binary (if selected) and handles the application bundle (`.app`).

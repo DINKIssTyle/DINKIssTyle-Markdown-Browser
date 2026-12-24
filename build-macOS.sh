@@ -213,18 +213,17 @@ if [ -d "${APP_BUNDLE}" ]; then
     # after copying resources so their extended attributes are removed as well.
     xattr -cr "${APP_BUNDLE}"
     
-    EXE_PATH="${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
-    
     # Re-sign binaries to fix "Code Signature Invalid" crash and Hardened Runtime
     echo "🔐 Signing binaries..."
     ENTITLEMENTS_FLAG=()
     if [ -f "$ENTITLEMENTS" ]; then
         ENTITLEMENTS_FLAG=(--entitlements "$ENTITLEMENTS")
     fi
-    # Sign main executable
-    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" --options runtime "${ENTITLEMENTS_FLAG[@]}" "$EXE_PATH"
-    # Deep sign the app bundle
-    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" --options runtime "${ENTITLEMENTS_FLAG[@]}" --deep "$APP_BUNDLE"
+    # Sign nested code first. The universal Swift bridge loses its signature during lipo.
+    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --options runtime \
+        "$APP_BUNDLE/Contents/Frameworks/libDKSTAppleIntelligence.dylib"
+    codesign --force --sign "$SIGN_IDENTITY" --timestamp=none --identifier "$BUNDLE_ID" --options runtime "${ENTITLEMENTS_FLAG[@]}" "$APP_BUNDLE"
+    codesign --verify --deep --strict "$APP_BUNDLE"
 
     # Copy to dist folder
     cp -r "${APP_BUNDLE}" "${OUT_DIR}/"

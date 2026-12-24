@@ -136,12 +136,28 @@ Ejecute el ejecutable y luego haga clic en el enlace de instalación en la parte
 
 ### Prerrequisitos
 
-- **Go**: Versión 1.23 o superior
-- **Wails**: Versión v3.0.0-beta.3 (Wails 3 está actualmente en prelanzamiento)
+- **Go**: Versión 1.25 o superior
+- **Wails** — Wails CLI v3.1.0 / Go `github.com/wailsapp/wails/v3` v3.0.0-beta.6
 - **Node.js**: Versión 18 o superior (incluido npm)
 - **Herramientas CGO**: Necesarias para la compilación nativa (ej. GCC o Clang)
 
 ### Compilar desde el Código Fuente
+
+#### Compilar para todas las plataformas desde macOS
+
+En un Mac con Go 1.25 o posterior, Wails CLI v3, npm, Xcode 26+, Android SDK/NDK, JDK 17 o posterior y Docker con BuildKit, ejecuta el siguiente comando.
+
+```bash
+./build-all.sh
+```
+
+El script compila en orden para macOS Universal, Windows x64, Linux x64, el simulador de iOS/iPadOS y Android (APK universal). Guarda los resultados en `dist/<plataforma>/` y los registros en `dist/logs/`. Si falla una plataforma, continúa con las demás y devuelve un código de error al finalizar. Consulta las opciones de firma y arquitectura con `./build-all.sh --help`.
+
+```bash
+./build-all.sh --dry-run
+./build-all.sh windows linux
+IOS_MODE=ipa ANDROID_FORMAT=aab ./build-all.sh ios android
+```
 
 #### macOS
 El script de compilación de macOS genera binarios universales (si se selecciona) y maneja el paquete de la aplicación (`.app`).

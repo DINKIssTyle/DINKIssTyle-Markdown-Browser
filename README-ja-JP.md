@@ -135,12 +135,28 @@ DMGファイルをマウントし、アプリケーションフォルダに移�
 
 ### 前提条件
 
-- **Go**: バージョン 1.23 以上
-- **Wails**: バージョン v3.0.0-beta.3（Wails 3 は現在プレリリースです）
+- **Go**: バージョン 1.25 以上
+- **Wails** — Wails CLI v3.1.0 / Go `github.com/wailsapp/wails/v3` v3.0.0-beta.6
 - **Node.js**: バージョン 18 以上 (npm含む)
 - **CGOツール**: ネイティブコンパイルに必要（例: GCC または Clang）
 
 ### ソースからのビルド
+
+#### macOSですべてのプラットフォーム向けにビルド
+
+Go 1.25以上、Wails CLI v3、npm、Xcode 26+、Android SDK/NDK、JDK 17以上、Docker（BuildKit）をインストールしたMacで実行します。
+
+```bash
+./build-all.sh
+```
+
+macOS Universal、Windows x64、Linux x64、iOS/iPadOSシミュレータ用アプリ、AndroidユニバーサルAPKの順にビルドします。成果物は `dist/<プラットフォーム>/`、ログは `dist/logs/` に保存されます。途中で失敗しても残りのビルドを続け、最後にエラーコードを返します。署名とアーキテクチャのオプションは `./build-all.sh --help` で確認できます。
+
+```bash
+./build-all.sh --dry-run
+./build-all.sh windows linux
+IOS_MODE=ipa ANDROID_FORMAT=aab ./build-all.sh ios android
+```
 
 #### macOS
 macOSのビルドスクリプトは、汎用バイナリ（選択した場合）を生成し、アプリケーションバンドル(`.app`)を処理します。

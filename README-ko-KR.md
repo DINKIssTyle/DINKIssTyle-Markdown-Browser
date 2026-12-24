@@ -159,12 +159,28 @@ DMG 파일을 마운트하고 앱을 응용프로그램 폴더로 이동하여 �
 
 ### 전제 조건
 
-- **Go**: 버전 1.23 이상
-- **Wails**: 버전 v3.0.0-beta.3 (Wails 3는 현재 프리릴리스입니다)
+- **Go**: 버전 1.25 이상
+- **Wails** — Wails CLI v3.1.0 / Go `github.com/wailsapp/wails/v3` v3.0.0-beta.6
 - **Node.js**: 버전 18 이상 (npm 포함)
 - **CGO 도구**: 네이티브 컴파일에 필요 (예: GCC 또는 Clang)
 
 ### 소스에서 빌드하기
+
+#### macOS에서 모든 플랫폼 빌드
+
+Go 1.25 이상, Wails CLI v3, npm, Xcode 26+, Android SDK/NDK, JDK 17 이상, Docker(BuildKit)가 설치된 Mac에서 실행합니다.
+
+```bash
+./build-all.sh
+```
+
+macOS Universal, Windows x64, Linux x64, iOS/iPadOS 시뮬레이터 앱, Android 범용 APK를 순서대로 빌드합니다. 결과물은 `dist/<플랫폼>/`에, 로그는 `dist/logs/`에 저장됩니다. 한 플랫폼에서 실패해도 나머지 빌드를 계속하고 최종 종료 코드로 실패를 알립니다. 서명 및 아키텍처 옵션은 `./build-all.sh --help`에서 확인하세요.
+
+```bash
+./build-all.sh --dry-run
+./build-all.sh windows linux
+IOS_MODE=ipa ANDROID_FORMAT=aab ./build-all.sh ios android
+```
 
 #### macOS
 macOS 빌드 스크립트는 범용 바이너리(선택한 경우)를 생성하고 애플리케이션 번들(`.app`)을 처리합니다.
