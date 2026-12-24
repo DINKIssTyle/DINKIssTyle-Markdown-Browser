@@ -3,6 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { smoothScrollTo } from './smooth-scroll.mjs';
 import {
     state, el, getScroller, HOME_SCREEN_PATH, ABOUT_PATH, FEATURES_PATH, SHORTCUTS_PATH, THIRD_PARTY_NOTICES_PATH, WHATS_NEW_PATH,
     getPathDirname, normalizeFileURLPath, normalizeAppLocalFileHref,
@@ -38,12 +39,13 @@ function beginDocumentRequest(tab) {
     const request = {};
     const editor = isActiveTab(tab) ? state : tab;
     const originalContent = editor.currentMarkdownSource;
+    const originalPath = tab.path;
     const wasEditing = editor.isEditing;
     documentRequests.set(tab, request);
     const isCurrent = () => isLiveTab(tab) && documentRequests.get(tab) === request;
     isCurrent.canCommit = () => {
         const current = isActiveTab(tab) ? state : tab;
-        return isCurrent() &&
+        return isCurrent() && tab.path === originalPath &&
             current.isEditing === wasEditing && current.currentMarkdownSource === originalContent;
     };
     return isCurrent;
@@ -134,19 +136,32 @@ export async function openPath(path, options = {}) {
     if (!tab) return;
     const isCurrentRequest = beginDocumentRequest(tab);
     const targetTabId = tab.id;
-    tab.pendingKeyword = keyword;
-    tab.pendingAnchor = anchor;
-    if (isActiveTab(tab)) {
-        state.pendingKeyword = keyword;
-        state.pendingAnchor = anchor;
-    }
+    // Keep the current history entry intact until the read succeeds.
+    const commitNavigation = () => {
+        if (!isCurrentRequest.canCommit()) return false;
+        const index = options.historyIndex;
+        const active = isActiveTab(tab);
+        if (index !== undefined) {
+            const history = active ? state.navHistory : tab.navHistory;
+            if (history[index]?.path !== path) return false;
+            tab.navIndex = index;
+            if (active) state.navIndex = index;
+        }
+        tab.pendingKeyword = keyword;
+        tab.pendingAnchor = anchor;
+        if (active) {
+            state.pendingKeyword = keyword;
+            state.pendingAnchor = anchor;
+        }
+        return true;
+    };
 
     const shouldShowProgress = path !== HOME_SCREEN_PATH;
     const taskId = shouldShowProgress ? beginProgressTask('Loading document', 18) : 0;
 
     try {
         if (path === HOME_SCREEN_PATH) {
-            if (!isCurrentRequest()) return;
+            if (!commitNavigation()) return;
             if (isActiveTab(tab)) {
                 if (pushHistory) pushCurrentHistory(path);
                 state.currentFilePath = HOME_SCREEN_PATH;
@@ -174,7 +189,7 @@ export async function openPath(path, options = {}) {
             await yieldToUI();
             if (!isCurrentRequest()) return;
             throwIfTaskCancelled(taskId);
-            if (!isCurrentRequest.canCommit()) return;
+            if (!commitNavigation()) return;
             await loadFile(path, bundled, pushHistory, false, tab);
             return;
         }
@@ -199,7 +214,7 @@ export async function openPath(path, options = {}) {
         await yieldToUI();
         if (!isCurrentRequest()) return;
         throwIfTaskCancelled(taskId);
-        if (!isCurrentRequest.canCommit()) return;
+        if (!commitNavigation()) return;
         await loadFile(path, fileContent, pushHistory, setHome, tab);
         if (!isCurrentRequest()) return;
         if (openInEditMode && isEditableDocumentType(documentType) && state.activeTabId === targetTabId) {
@@ -297,15 +312,16 @@ function moveInHistory(direction) {
     // The later entry describes the jump in both directions.
     const jump = state.navHistory[Math.max(state.navIndex, nextIndex)];
     saveCurrentScroll();
-    state.navIndex = nextIndex;
     if (jump.anchor && entry.path === state.currentFilePath) {
+        documentRequests.delete(getActiveTab());
+        state.navIndex = nextIndex;
         hideLinkTooltip();
-        getScroller().scrollTop = entry.scroll;
+        smoothScrollTo(getScroller(), entry.scroll);
         syncTabFromGlobals(getActiveTab());
         updateNavButtons();
         return;
     }
-    openPath(entry.path, { pushHistory: false });
+    return openPath(entry.path, { pushHistory: false, historyIndex: nextIndex });
 }
 
 export function goBack() {
@@ -313,7 +329,7 @@ export function goBack() {
         undoAction();
         return;
     }
-    moveInHistory(-1);
+    return moveInHistory(-1);
 }
 
 export function goForward() {
@@ -321,7 +337,7 @@ export function goForward() {
         redoAction();
         return;
     }
-    moveInHistory(1);
+    return moveInHistory(1);
 }
 
 export function goHome() {
@@ -557,6 +573,7 @@ export function resolveLink(rel, options = {}) {
     if (!pathPart && anchor) {
         scrollToAnchor(anchor, () => {
             if (state.isEditing) return;
+            documentRequests.delete(getActiveTab());
             pushCurrentHistory(state.currentFilePath);
             state.navHistory[state.navIndex].anchor = anchor;
             syncTabFromGlobals(getActiveTab());

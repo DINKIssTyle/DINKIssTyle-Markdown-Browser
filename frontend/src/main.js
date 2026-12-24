@@ -23,6 +23,7 @@ import {
     bindHistoryMouseNavigation, bindNativeHistoryNavigation,
 } from './main-navigation.js';
 import { bindDocumentMetadataUI, renderActiveTab, renderRecentFiles, applyHTMLZoom, restoreEditingPreview, openEditingPreviewInNewTab } from './main-render.js';
+import { trackEditSession } from './tab-sessions.mjs';
 import { enterEditMode, bindEditorEvents, createNewDocument, saveCurrentDocument, saveCurrentDocumentAs, hasUnsavedEditorChanges, exitEditMode, isEditorFocused, changeEditorFontSize, resetEditorFontSize, applyEditorPreferencesFromSettings, translateViewerDocument, scrollEditorToLine } from './main-editor.js';
 import {
     showToast, toggleSearch, applyHighlight,
@@ -513,6 +514,7 @@ function bindHomeScreen() {
                 if (matchedTab.id !== state.activeTabId) {
                     await switchToTab(matchedTab.id);
                 }
+                if (state.activeTabId !== matchedTab.id) return;
                 if (state.isEditing) {
                     scrollEditorToLine(targetLine);
                 } else if (targetKeyword) {
@@ -904,18 +906,19 @@ async function toggleEditModeFromShortcut() {
     }
 
     const activeTab = getActiveTab();
+    const current = trackEditSession(state, activeTab);
+    const draft = state.currentMarkdownSource;
     const response = await AskSaveDiscardCancel(
         "Unsaved Changes",
         formatSaveDialogMessage(activeTab?.title, "The document has been modified. Do you want to save changes?")
     );
 
-    if (response === "Cancel") return;
+    if (!current() || getActiveTab() !== activeTab || draft !== state.currentMarkdownSource) return;
+    if (response !== "Save" && response !== "Discard") return;
 
     if (response === "Save") {
         const saved = await saveCurrentDocument({ confirm: false, exitAfterSave: false });
-        if (!saved) {
-            return;
-        }
+        if (!saved || !current() || getActiveTab() !== activeTab || hasUnsavedEditorChanges()) return;
     }
 
     await exitEditMode(false);

@@ -3,6 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { smoothScrollTo, scrollToElement, stopDocumentScroll, isScrolling } from './smooth-scroll.mjs';
 import { loadBundledMarkdown } from './bundled-documents.js';
 import { DEFAULT_CONTENT_FONT_SIZE } from './config.js';
 import { marked } from 'marked';
@@ -27,7 +28,7 @@ import {
 import { getActiveTab } from './main-tabs.js';
 import { exitEditMode, getCurrentEditorText, updateEditToolbarScrollbar } from './main-editor.js';
 import { syncAIControls } from './main-ai.js';
-import { applyHighlight, beginProgressTask, clearHighlight, copyTextToClipboard, finishProgressTask, showToast, updateProgress } from './main-ui.js';
+import { throwIfTaskCancelled, isCancelledTaskError, applyHighlight, beginProgressTask, clearHighlight, copyTextToClipboard, finishProgressTask, showToast, updateProgress } from './main-ui.js';
 import { GetRecentFiles, ReadFile, ReadImageAsDataURL, ListFileTree } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
 import { LogError, LogInfo } from './wails-runtime';
 import { refreshSidebarContent } from './main-sidebar.js';
@@ -51,6 +52,7 @@ const MARKDOWN_ALERT_TYPES = Object.freeze({
     caution: { label: 'Caution', icon: 'report' },
 });
 let previewRenderToken = 0;
+let previewRequest = 0;
 let activeTabRenderToken = 0;
 let livePreviewBlocks = [];
 let imageViewerZoom = 1;
@@ -478,6 +480,7 @@ function estimateTotalLines() {
 }
 
 export function scrollPreviewToEditorLines(lineNumbers, editorScrollInfo) {
+    if (isScrolling(getScroller())) return;
     const candidates = Array.from(new Set((Array.isArray(lineNumbers) ? lineNumbers : [lineNumbers])
         .map(line => Math.max(1, Number(line) || 1))));
     if (candidates.length === 0) {
@@ -525,7 +528,13 @@ export function scrollPreviewToEditorLines(lineNumbers, editorScrollInfo) {
     }
 }
 
-export function scrollPreviewToEditorLine(lineNumber) {
+export function scrollPreviewToEditorLine(lineNumber, animate = false) {
+    const scroller = getScroller();
+    if (!scroller || (!animate && isScrolling(scroller))) return;
+    const move = top => {
+        if (animate) smoothScrollTo(scroller, top);
+        else scroller.scrollTop = top;
+    };
     if (!state.isEditing || state.currentDocumentType !== 'markdown' || !isActiveMarkdownEditTab()) {
         return;
     }
@@ -538,8 +547,7 @@ export function scrollPreviewToEditorLine(lineNumber) {
     const anchors = buildScrollAnchorMap();
 
     if (anchors.length > 0) {
-        const scroller = getScroller();
-        scroller.scrollTop = interpolateScrollPosition(anchors, targetLine, totalLines);
+        move(interpolateScrollPosition(anchors, targetLine, totalLines));
         return;
     }
 
@@ -549,12 +557,11 @@ export function scrollPreviewToEditorLine(lineNumber) {
         return;
     }
 
-    const scroller = getScroller();
     const scrollerRect = scroller.getBoundingClientRect();
     const targetRect = targetNode.getBoundingClientRect();
     const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const desiredScrollTop = scroller.scrollTop + (targetRect.top - scrollerRect.top);
-    scroller.scrollTop = Math.min(maxScrollTop, Math.max(0, desiredScrollTop));
+    move(Math.min(maxScrollTop, Math.max(0, desiredScrollTop)));
 }
 
 function isEscaped(text, index) {
@@ -1448,10 +1455,12 @@ export async function renderActiveTab() {
 }
 
 async function renderActiveTabContent() {
+    stopDocumentScroll();
     const tab = getActiveTab();
     if (!tab) return;
     const renderToken = ++activeTabRenderToken;
     ++previewRenderToken;
+    ++previewRequest;
     clearTimeout(window._renderTimer);
     const tabId = tab.id;
     const shouldContinue = () => renderToken === activeTabRenderToken && state.activeTabId === tabId;
@@ -1529,11 +1538,13 @@ async function renderActiveTabContent() {
     } else {
         el.htmlFrame.classList.add('hidden');
         el.markdownContainer.classList.remove('hidden');
-        if (state.isEditing && !state.editingPreviewPath) {
+        const linked = state.isEditing && state.editingPreviewPath !== state.editingSourcePath &&
+            typeof tab.linkedPreviewContent === 'string';
+        if (state.isEditing && !linked) {
             state.editingPreviewPath = state.editingSourcePath || state.currentFilePath;
             state.editingPreviewFolder = state.editingSourceFolder || state.currentFolder;
         }
-        await renderMarkdown(state.currentMarkdownSource);
+        await renderMarkdown(linked ? tab.linkedPreviewContent : state.currentMarkdownSource);
     }
     if (!shouldContinue()) return;
 
@@ -1615,7 +1626,10 @@ async function renderHomeScreen(shouldContinue = () => true) {
 export async function previewEditingLinkTarget(rel) {
     const tab = getActiveTab();
     const tabId = tab?.id || "";
-    const isSameEditingTab = () => state.activeTabId === tabId && state.isEditing;
+    const request = ++previewRequest;
+    const sourcePath = state.editingSourcePath;
+    const isSameEditingTab = () => request === previewRequest && state.activeTabId === tabId &&
+        state.isEditing && state.editingSourcePath === sourcePath;
     const { pathPart, anchor } = splitLinkTarget(rel);
 
     if (!pathPart && anchor) {
@@ -1629,8 +1643,8 @@ export async function previewEditingLinkTarget(rel) {
     const resolvedPath = fileURLPath.startsWith('/') ? fileURLPath : joinPath(previewBaseFolder, fileURLPath);
 
     if (resolvedPath === state.editingSourcePath) {
-        await restoreEditingPreview();
-        if (anchor) {
+        await restoreEditingPreview(request);
+        if (anchor && isSameEditingTab()) {
             scrollToAnchor(anchor);
         }
         return;
@@ -1650,6 +1664,9 @@ export async function previewEditingLinkTarget(rel) {
             return;
         }
 
+        throwIfTaskCancelled(taskId);
+        clearTimeout(window._renderTimer);
+        tab.linkedPreviewContent = previewContent;
         state.editingPreviewPath = resolvedPath;
         state.editingPreviewFolder = isBundledDocumentPath(resolvedPath) ? "" : getPathDirname(resolvedPath);
         el.markdownContainer.classList.remove('hidden');
@@ -1662,14 +1679,20 @@ export async function previewEditingLinkTarget(rel) {
         if (anchor) {
             scrollToAnchor(anchor);
         }
+    } catch (error) {
+        if (isSameEditingTab() && !isCancelledTaskError(error)) {
+            showToast(error?.message || 'Could not open preview.', 'error');
+        }
     } finally {
         finishProgressTask(taskId);
     }
 }
 
-export async function restoreEditingPreview() {
+export async function restoreEditingPreview(request = ++previewRequest) {
     const tabId = state.activeTabId;
     if (!state.isEditing) return;
+    const tab = getActiveTab();
+    if (tab) delete tab.linkedPreviewContent;
     state.editingPreviewPath = state.editingSourcePath || state.currentFilePath;
     state.editingPreviewFolder = state.editingSourceFolder || state.currentFolder;
     cleanupHTMLFrame({ resetSource: true });
@@ -1677,12 +1700,13 @@ export async function restoreEditingPreview() {
     el.markdownContainer?.classList.remove('hidden');
     getScroller().classList.remove('html-mode', 'image-mode');
     await renderMarkdown(getCurrentEditorText());
-    if (state.activeTabId !== tabId || !state.isEditing) {
+    if (request !== previewRequest || state.activeTabId !== tabId || !state.isEditing) {
         return;
     }
     syncEditingPreviewReturnButton();
     if (state.editorPreviewScrollSyncEnabled) {
         const { getTopVisibleLineNumber } = await import('./main-editor.js');
+        if (request !== previewRequest || state.activeTabId !== tabId || !state.isEditing) return;
         const targetLine = state.editorTopLine || getTopVisibleLineNumber();
         scrollPreviewToEditorLine(targetLine);
     }
@@ -1983,7 +2007,7 @@ export function scrollToAnchor(anchor, beforeScroll) {
         ?? (scope === el.markdownContainer && scope ? findMarkdownHeading(scope, anchor) : null);
     if (target) {
         beforeScroll?.();
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        scrollToElement(getScroller(), target);
     } else {
         LogInfo(`anchor not found: ${anchor}`);
     }

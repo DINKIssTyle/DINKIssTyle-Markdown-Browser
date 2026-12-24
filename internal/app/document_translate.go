@@ -118,11 +118,20 @@ func (a *App) TranslateDocumentCopies(req TranslateDocumentRequest) (TranslatedD
 	if err != nil {
 		return TranslatedDocumentResult{}, err
 	}
-	if !req.InMemory && !req.OverwriteExisting {
+	originals := make(map[string]string)
+	if !req.InMemory {
 		for _, target := range targets {
-			if target.Exists {
+			if !target.Exists {
+				continue
+			}
+			if !req.OverwriteExisting {
 				return TranslatedDocumentResult{}, fmt.Errorf("%s already exists", target.FileName)
 			}
+			original, err := a.ReadFile(target.Path)
+			if err != nil {
+				return TranslatedDocumentResult{}, err
+			}
+			originals[target.Path] = original
 		}
 	}
 
@@ -198,7 +207,13 @@ func (a *App) TranslateDocumentCopies(req TranslateDocumentRequest) (TranslatedD
 
 		translatedText := translated.String()
 		if !req.InMemory {
-			if err := os.WriteFile(target.Path, []byte(translatedText+"\n"), 0644); err != nil {
+			if err := ctx.Err(); err != nil {
+				return TranslatedDocumentResult{}, err
+			}
+			if translatedText == "" {
+				return TranslatedDocumentResult{}, fmt.Errorf("empty translation for %s", target.FileName)
+			}
+			if err := a.saveTranslation(target, translatedText+"\n", originals[target.Path]); err != nil {
 				return TranslatedDocumentResult{}, err
 			}
 			target.Exists = true

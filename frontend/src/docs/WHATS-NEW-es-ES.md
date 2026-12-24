@@ -17,6 +17,18 @@ Si estás satisfecho con DKST Markdown Browser, prueba **DKST Text Flow**. Ayuda
 
 <div align="center" style="font-size: 1.2rem; font-weight: 700;"> ¡Un visor y editor de Markdown multiplataforma, ligero y elegante!<br><br>Ahora disponible en Windows, macOS, Linux, iOS, iPadOS y Android.<br><br></div>
 
+## 3.1.2
+### 🎛️ Común
+* **Enlaces internos** — Los enlaces del índice ahora funcionan con títulos numerados y en coreano. Usa Atrás y Adelante para alternar entre tu posición de lectura anterior y la sección enlazada.
+* **Desplazamiento suave** — Al seguir un enlace interno, seleccionar un título en la barra lateral o ir a un resultado de búsqueda, el desplazamiento se acelera y se frena de forma gradual.
+* **Edición en varias pestañas** — Los cambios de la IA y los enlaces a las traducciones solo se insertan en la pestaña donde iniciaste la tarea. Si el texto original cambia durante el proceso, no se aplican automáticamente.
+* **Archivos y carpetas** — Al eliminar un archivo de la vista previa, el documento original sigue abierto en el editor. Al cambiar el nombre de una carpeta, también se actualizan las rutas de los documentos abiertos que contiene.
+* **Prevención de conflictos al guardar** — Si otra pestaña o aplicación ha guardado cambios en el archivo, se muestra un aviso para evitar que los sobrescribas.
+
+## 3.1.1
+### 🎛️ Común
+* **Nuevos proveedores de IA** — Ahora puedes elegir Anthropic (Claude API) u oMLX en Configuración para editar con IA, traducir documentos y revisar la ortografía.
+
 ## 3.1.0
 ### 🎛️ Común
 * **Optimización de código y corrección de posibles errores de pestañas**

@@ -8,7 +8,8 @@ import {
     kindFromPath, documentTypeFromPath, normalizeFileURLPath, escapeHTML, formatSaveDialogMessage,
     syncEngineSelector, getPathDirname, getScroller, basename,
 } from './main-state.js';
-import { renderActiveTab } from './main-render.js';
+import { matchesPath, dirtyDocumentsUnder, renamedPath } from './document-paths.mjs';
+import { restoreEditingPreview, renderActiveTab } from './main-render.js';
 import { clearTransientEditorOverlays, exitEditMode, getEditorScrollSnapshot, getEditorSelectionSnapshot, getEditorStateSnapshot, getEditorTopLineSnapshot, hasUnsavedEditorChanges, hasUnsavedTabChanges, saveCurrentDocument, saveTabDocument, syncEditorSessionFromState } from './main-editor.js';
 import { syncEditorStateToBackend } from './main-session.js';
 import { openPath } from './main-navigation.js';
@@ -587,7 +588,10 @@ export async function closeTab(tabID) {
         const hasUnsavedChanges = isActiveEditingTab ? hasUnsavedEditorChanges() : hasUnsavedTabChanges(tab);
 
         if ((isActiveEditingTab || tab.isEditing) && hasUnsavedChanges) {
+            const currentDraft = () => (tabID === state.activeTabId ? state : tab).currentMarkdownSource;
+            const draft = currentDraft();
             const response = await AskSaveDiscardCancel("Unsaved Changes", formatSaveDialogMessage(tab.title, "The document has been modified. Do you want to save changes?"));
+            if (!state.tabs.includes(tab) || draft !== currentDraft()) return;
             if (response !== "Save" && response !== "Discard") return;
 
             if (response === "Save") {
@@ -656,48 +660,37 @@ function rememberClosedTab(tab) {
     }
 }
 
-function pathMatchesDeletedPath(candidate, deletedPath, isDirectory = false) {
-    if (!candidate || !deletedPath || candidate === HOME_SCREEN_PATH) {
-        return false;
-    }
-    if (candidate === deletedPath) {
-        return true;
-    }
-    if (!isDirectory) {
-        return false;
-    }
-    const normalizedDeletedPath = deletedPath.replace(/[\\/]+$/, "");
-    return candidate.startsWith(`${normalizedDeletedPath}/`) || candidate.startsWith(`${normalizedDeletedPath}\\`);
+export function renameClosedTabs(oldPath, newPath, directory) {
+    for (const tab of closedTabs) tab.path = renamedPath(tab.path, oldPath, newPath, directory);
 }
 
-function tabMatchesDeletedPath(tab, deletedPath, isDirectory = false) {
-    if (!tab) {
-        return false;
+export async function discardTabsForDeletedPath(deletedPath, { isDirectory = false, confirmed = new Map() } = {}) {
+    const matches = path => matchesPath(path, deletedPath, isDirectory);
+    for (let i = closedTabs.length - 1; i >= 0; i--) {
+        if (matches(closedTabs[i].path)) closedTabs.splice(i, 1);
     }
-    return [
-        tab.path,
-        tab.editingSourcePath,
-        tab.editingPreviewPath,
-    ].some(path => pathMatchesDeletedPath(path, deletedPath, isDirectory));
-}
 
-function removeClosedTabsForDeletedPath(deletedPath, isDirectory = false) {
-    for (let index = closedTabs.length - 1; index >= 0; index -= 1) {
-        if (pathMatchesDeletedPath(closedTabs[index]?.path, deletedPath, isDirectory)) {
-            closedTabs.splice(index, 1);
+    const drafts = dirtyDocumentsUnder(state, deletedPath, isDirectory);
+    const deletedTabIds = new Set();
+    let restorePreview = false;
+    for (const tab of state.tabs) {
+        const active = tab.id === state.activeTabId;
+        const editor = active ? state : tab;
+        if (matches(editor.editingSourcePath || tab.path)) {
+            if (drafts.has(tab.id) && (!confirmed.has(tab.id) || confirmed.get(tab.id) !== drafts.get(tab.id))) {
+                showToast('Document changed during deletion. Save your draft with Save As.', 'warning');
+                continue;
+            }
+            deletedTabIds.add(tab.id);
+        } else if (matches(editor.editingPreviewPath)) {
+            delete tab.linkedPreviewContent;
+            tab.editingPreviewPath = editor.editingSourcePath || tab.path;
+            tab.editingPreviewFolder = getPathDirname(tab.editingPreviewPath);
+            if (active) restorePreview = true;
         }
     }
-}
-
-export async function discardTabsForDeletedPath(deletedPath, { isDirectory = false } = {}) {
-    removeClosedTabsForDeletedPath(deletedPath, isDirectory);
-
-    const deletedTabIds = new Set(
-        state.tabs
-            .filter(tab => tabMatchesDeletedPath(tab, deletedPath, isDirectory))
-            .map(tab => tab.id)
-    );
     if (deletedTabIds.size === 0) {
+        if (restorePreview) await restoreEditingPreview();
         return;
     }
 
@@ -720,6 +713,7 @@ export async function discardTabsForDeletedPath(deletedPath, { isDirectory = fal
     }
 
     renderTabs();
+    if (restorePreview) await restoreEditingPreview();
 }
 
 export async function reopenClosedTab() {

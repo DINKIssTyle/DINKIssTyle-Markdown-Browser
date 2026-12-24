@@ -3,6 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { captureEdit } from './document-operation.mjs';
 import { state, el } from './main-state.js';
 import {
     applyMainToolbarVisibility,
@@ -19,9 +20,8 @@ import { GetSettings, MakeAIRequest, MakeLMStudioRequest, MakeAnthropicRequest, 
 import { EventsOn } from './wails-runtime';
 import { cmView } from './editor-view.js';
 import { EDITOR_TOKEN_COLOR_FIELDS, EDITOR_TOKEN_COLOR_PRESETS, getEditorDefaultTokenColors, getEditorDefaultBackgroundColor, applyEditorTokenColors, applyEditorBackgroundColor } from './editor-appearance.js';
-import { insertPlainTextAtCursor, applyEditorToolbarMode, isSpellcheckActive } from './main-editor.js';
+import { applyDocumentEdit, insertPlainTextAtCursor, applyEditorToolbarMode, isSpellcheckActive } from './main-editor.js';
 import { beginProgressTask, finishProgressTask, showProgressDelta, showToast, updateProgress } from './main-ui.js';
-import { renderMarkdown } from './main-render.js';
 import { AI_SUPPORT_AGENT_POP_MS, AI_SUPPORT_AGENT_POP_ORIGIN, AI_SUPPORT_AGENT_POP_SCALE } from './config.js';
 import { isCancellationError } from './main-cancel.js';
 import { createDeltaTicker, normalizeDeltaText } from './main-delta-ticker.js';
@@ -29,7 +29,7 @@ import { applyAccentColors, applyThemeMode, normalizeThemeMode, DARK_ACCENT_PRES
 import { collectUpdateSettingsFromControls, syncUpdateSettingsControls } from './main-update.js';
 import { bindLanguageSettingsEvents, collectLanguageSettingsFromControls, syncLanguageSettingsControls } from './main-languages.js';
 import gfmReference from './prompts/GFM.md?raw';
-import { EditorSelection, StateField, StateEffect } from '@codemirror/state';
+import { StateField, StateEffect } from '@codemirror/state';
 import { Decoration, WidgetType, EditorView } from '@codemirror/view';
 import { platform } from './platform-common.js';
 
@@ -2132,6 +2132,7 @@ async function requestFIM() {
 
     lastFimContextKey = contextKey;
     const requestSeq = ++fimRequestSeq;
+    const owner = state.activeTabId;
 
     const endpoint = sanitizeAIEndpoint(window.aiState.fimEndpoint);
     const resolvedEndpoint = endpoint.startsWith("http") ? endpoint : `http://${endpoint}`;
@@ -2153,7 +2154,7 @@ async function requestFIM() {
         }
 
         const responseJson = await MakeAIRequest(`${resolvedEndpoint}/v1/completions`, headers, JSON.stringify(payload));
-        if (requestSeq < fimRequestSeq) return;
+        if (requestSeq < fimRequestSeq || owner !== state.activeTabId || !state.isEditing) return;
         if (!cmView || cmView.composing || !isFIMEnabled()) return;
 
         const currentSelection = cmView.state.selection.main;
@@ -2208,31 +2209,6 @@ function sanitizeGhostText(text, suffix = "") {
     return ghostText;
 }
 
-function getAIPromptRequestContext(selection) {
-    const from = selection.from;
-    const to = selection.to;
-    const docText = cmView.state.doc.toString();
-    return {
-        tabId: state.activeTabId,
-        path: state.editingSourcePath || state.currentFilePath,
-        docText,
-        selection: {
-            from,
-            to,
-            head: selection.head,
-            anchor: selection.anchor,
-            empty: selection.empty,
-            isAllSelected: from === 0 && to === docText.length,
-        },
-    };
-}
-
-function replaceTextRange(text, from, to, replacement) {
-    const start = Math.max(0, Math.min(from, text.length));
-    const end = Math.max(start, Math.min(to, text.length));
-    return `${text.slice(0, start)}${replacement}${text.slice(end)}`;
-}
-
 function isActiveAIRequestTab(requestContext) {
     const activePath = state.editingSourcePath || state.currentFilePath;
     return state.activeTabId === requestContext.tabId
@@ -2251,109 +2227,6 @@ function getAIRequestTab(requestContext) {
         return null;
     }
     return requestTab;
-}
-
-function updateInactiveAIRequestTab(requestContext, nextContent, selectionAnchor, selectionHead) {
-    const requestTab = getAIRequestTab(requestContext);
-    if (!requestTab) {
-        return false;
-    }
-    requestTab.currentMarkdownSource = nextContent;
-    requestTab.editorSelection = { anchor: selectionAnchor, head: selectionHead };
-    requestTab.editorSelections = requestTab.editorSelections || {};
-    const selectionKey = requestTab.editingSourcePath || requestContext.path || requestTab.path;
-    if (selectionKey) {
-        requestTab.editorSelections[selectionKey] = requestTab.editorSelection;
-    }
-    return true;
-}
-
-function dispatchToInactiveAIRequestTab(requestContext, transactionSpec, nextContent, selectionAnchor, selectionHead) {
-    const requestTab = getAIRequestTab(requestContext);
-    if (!requestTab) {
-        return false;
-    }
-    if (requestTab.editorState?.doc?.toString?.() === requestTab.currentMarkdownSource) {
-        try {
-            const transaction = requestTab.editorState.update(transactionSpec);
-            requestTab.editorState = transaction.state;
-            requestTab.currentMarkdownSource = transaction.state.doc.toString();
-            requestTab.editorSelection = {
-                anchor: transaction.state.selection.main.anchor,
-                head: transaction.state.selection.main.head,
-            };
-            requestTab.editorSelections = requestTab.editorSelections || {};
-            const selectionKey = requestTab.editingSourcePath || requestContext.path || requestTab.path;
-            if (selectionKey) {
-                requestTab.editorSelections[selectionKey] = requestTab.editorSelection;
-            }
-            return true;
-        } catch (error) {
-            console.error('Failed to apply AI edit to inactive tab state', error);
-        }
-    }
-    return updateInactiveAIRequestTab(requestContext, nextContent, selectionAnchor, selectionHead);
-}
-
-function applyAIInsertionToRequestTab(requestContext, insertionText) {
-    const insertAt = requestContext.selection.head;
-    if (isActiveAIRequestTab(requestContext)) {
-        cmView.dispatch({
-            changes: { from: insertAt, to: insertAt, insert: insertionText },
-            selection: { anchor: insertAt + insertionText.length }
-        });
-        renderMarkdown(cmView.state.doc.toString());
-        requestAnimationFrame(() => {
-            cmView?.focus();
-        });
-        return true;
-    }
-
-    const requestTab = getAIRequestTab(requestContext);
-    const baseText = requestTab?.currentMarkdownSource || requestContext.docText;
-    const nextContent = replaceTextRange(baseText, insertAt, insertAt, insertionText);
-    return dispatchToInactiveAIRequestTab(
-        requestContext,
-        {
-            changes: { from: insertAt, to: insertAt, insert: insertionText },
-            selection: EditorSelection.single(insertAt + insertionText.length),
-        },
-        nextContent,
-        insertAt + insertionText.length,
-        insertAt + insertionText.length
-    );
-}
-
-function applyAIReplacementToRequestTab(requestContext, replacementText) {
-    const { from, to, isAllSelected } = requestContext.selection;
-    const nextHead = isAllSelected ? replacementText.length : from + replacementText.length;
-    const nextAnchor = isAllSelected ? 0 : from;
-
-    if (isActiveAIRequestTab(requestContext)) {
-        cmView.dispatch({
-            changes: { from, to, insert: replacementText },
-            selection: { anchor: nextAnchor, head: nextHead }
-        });
-        renderMarkdown(cmView.state.doc.toString());
-        requestAnimationFrame(() => {
-            cmView?.focus();
-        });
-        return true;
-    }
-
-    const requestTab = getAIRequestTab(requestContext);
-    const baseText = requestTab?.currentMarkdownSource || requestContext.docText;
-    const nextContent = replaceTextRange(baseText, from, to, replacementText);
-    return dispatchToInactiveAIRequestTab(
-        requestContext,
-        {
-            changes: { from, to, insert: replacementText },
-            selection: EditorSelection.single(nextAnchor, nextHead),
-        },
-        nextContent,
-        nextAnchor,
-        nextHead
-    );
 }
 
 function enqueueAIRequest(job) {
@@ -2512,7 +2385,7 @@ async function runAIRequestJob(job) {
         if (!structuredPayload && shouldInsertAtCursor) {
             const insertionText = extractFallbackAIReplacement(resultText);
             if (insertionText.trim()) {
-                applyAIInsertionToRequestTab(requestContext, insertionText);
+                if (!applyDocumentEdit(requestContext, insertionText, 'insert')) return;
                 return;
             }
         }
@@ -2524,7 +2397,7 @@ async function runAIRequestJob(job) {
         if (structuredPayload?.intent === AI_INTENT_VALUES.edit) {
             const insertionText = structuredPayload.replacement || extractFallbackAIReplacement(resultText);
             if (insertionText.trim()) {
-                applyAIInsertionToRequestTab(requestContext, insertionText);
+                if (!applyDocumentEdit(requestContext, insertionText, 'insert')) return;
                 if (state.aiSupportAgentEnabled || structuredPayload.report) {
                     showSupportAgentPromptForRequestTab(requestContext, structuredPayload.report || SUPPORT_AGENT_FALLBACK_REPORT);
                 }
@@ -2560,7 +2433,7 @@ async function runAIRequestJob(job) {
         resultText = resultText.replace(/^```[a-z]*\n/, '').replace(/\n```$/, '');
     }
 
-    applyAIReplacementToRequestTab(requestContext, resultText);
+    if (!applyDocumentEdit(requestContext, resultText, 'replace')) return;
     if (state.aiSupportAgentEnabled || (hasTaggedSupportReport && !structuredPayload?.intent)) {
         showSupportAgentPromptForRequestTab(requestContext, supportReport);
     }
@@ -2580,8 +2453,7 @@ async function sendPrompt() {
     if (!userPrompt || !cmView) return;
     lastPromptInputValue = "";
 
-    const sel = cmView.state.selection.main;
-    const requestContext = getAIPromptRequestContext(sel);
+    const requestContext = captureEdit(state, cmView);
     const hasSelection = !requestContext.selection.empty;
     const docText = requestContext.docText;
     const contextualPrompt = hasSelection

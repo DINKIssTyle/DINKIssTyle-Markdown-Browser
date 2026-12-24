@@ -1,3 +1,4 @@
+import { scrollToEditorPosition } from './smooth-scroll.mjs';
 import { SearchCursor } from '@codemirror/search';
 import { state, el, debounce } from './main-state.js';
 import { showToast } from './main-ui.js';
@@ -67,9 +68,10 @@ function highlightMatch(index, scrollIntoView = true) {
 
     cmView.dispatch({
         selection: { anchor: match.from, head: match.to },
-        scrollIntoView: scrollIntoView
+        scrollIntoView: false
     });
 
+    if (scrollIntoView) scrollToEditorPosition(cmView, match.from);
     el.editorFindCount.textContent = `${index + 1} of ${findMatches.length}`;
 }
 

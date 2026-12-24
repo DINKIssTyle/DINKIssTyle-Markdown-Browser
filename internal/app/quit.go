@@ -16,7 +16,7 @@ func hasUnsavedSessions(sessions []EditorSessionState) bool {
 }
 
 // confirmUnsavedSessions returns true when quitting must be cancelled.
-func confirmUnsavedSessions(sessions []EditorSessionState, ask func(string, string) string, save func(string, string) error, showError func(string, string)) bool {
+func confirmUnsavedSessions(sessions []EditorSessionState, ask func(string, string) string, save func(string, string, string) error, showError func(string, string)) bool {
 	for _, session := range sessions {
 		if !session.IsEditing || !session.HasUnsaved {
 			continue
@@ -33,7 +33,7 @@ func confirmUnsavedSessions(sessions []EditorSessionState, ask func(string, stri
 				showError("Save Failed", "This document does not have a save path yet. Save it manually before quitting.")
 				return true
 			}
-			if err := save(path, session.Content); err != nil {
+			if err := save(path, session.Content, session.OriginalContent); err != nil {
 				showError("Save Failed", fmt.Sprintf("Failed to save changes before quitting.\n\n%s", err))
 				return true
 			}

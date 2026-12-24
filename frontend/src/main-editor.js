@@ -3,22 +3,26 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { scrollToEditorPosition, stopDocumentScroll } from './smooth-scroll.mjs';
 import { createSpellcheckChunks, normalizeSpellcheckSuggestions, mergeSpellcheckSuggestions } from './spellcheck-text.mjs';
 import { cmView, setEditorView } from './editor-view.js';
 import { themeCompartment, tokenColorCompartment, getTokenColorExtension, normalizeTokenColors, normalizeBackgroundColor, applyEditorTokenColors, applyEditorBackgroundColor } from './editor-appearance.js';
 import { openFindBar, isFindBarOpen, updateFindMatchesDebounced, bindEditorSearchEvents } from './editor-search.js';
 import { showTablePicker, showOptionGridPrompt, showEmojiPicker } from './editor-pickers.js';
 import { bindEditorPaneSplitter, setEditorPreviewVisible } from './editor-layout.js';
+import { trackEditSession } from './tab-sessions.mjs';
+import { captureEdit, applyCapturedEdit } from './document-operation.mjs';
 import { syncEditorStateToBackend } from './main-session.js';
 import { DEFAULT_CONTENT_FONT_SIZE, DEFAULT_TRANSLATION_LANGUAGE_CODES, EDITOR_FONT_VISUAL_SCALE, getSlashCommands as getConfiguredSlashCommands } from './config.js';
 import { state, el, getPathDirname, basename, deriveTabTitle, formatSaveDialogMessage, escapeHTML, escapeAttr, documentTypeFromPath, isEditableDocumentType } from './main-state.js';
 import { updateNavButtons, openPath } from './main-navigation.js';
-import { createUnsavedMarkdownTab, getActiveTab, renderTabs } from './main-tabs.js';
+import { renamedPath } from './document-paths.mjs';
+import { renameClosedTabs, createUnsavedMarkdownTab, getActiveTab, renderTabs } from './main-tabs.js';
 import { renderActiveTab, renderMarkdown, queueEditorPreviewRender, scrollPreviewToEditorLine, scrollPreviewToEditorLines, hideLinkTooltip, syncDocumentMetadataUI } from './main-render.js';
-import { beginProgressTask, finishProgressTask, isProgressTaskActive, showToast, updateProgress, hideProgress, showProgressDelta } from './main-ui.js';
+import { beginProgressTask, throwIfTaskCancelled, finishProgressTask, isProgressTaskActive, showToast, updateProgress, hideProgress, showProgressDelta } from './main-ui.js';
 import { persistAppSettings } from './main-settings.js';
 import { getConfiguredLanguages } from './main-languages.js';
-import { SaveFile, ReadFile, AskConfirm, SelectDocument, SelectImage, GetRelativePath, ShowSaveFileDialog, GetTranslationTargets, TranslateDocumentCopies, SpellCheckDocument, GetDefaultStorageDirectory } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
+import { SaveFile, SaveFileIfUnchanged, ReadFile, AskConfirm, SelectDocument, SelectImage, GetRelativePath, ShowSaveFileDialog, GetTranslationTargets, TranslateDocumentCopies, SpellCheckDocument, GetDefaultStorageDirectory } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
 import { EventsOn, LogError, LogInfo } from './wails-runtime';
 import { isCancellationError, throwIfQueuedTaskCancelled } from './main-cancel.js';
 import { isImeKeyboardEvent, normalizeKoreanImeLineBreak, shouldMoveSlashSelectionAfterImeCommit, shouldRunSlashCommandAfterImeCommit } from './ime-enter-fix.mjs';
@@ -72,7 +76,6 @@ const IME_DIAGNOSTIC_LOG_LIMIT = 200;
 let imeDiagnosticSequence = 0;
 let imeDiagnosticStartedAt = 0;
 
-const SPELLCHECK_SCROLL_MARGIN = 220;
 const EDITOR_OVERLAY_SCROLL_GAP = 8;
 const setSpellcheckSuggestionsEffect = StateEffect.define();
 const removeSpellcheckSuggestionEffect = StateEffect.define();
@@ -945,10 +948,13 @@ async function ensureDocumentReadyForTranslation() {
         return null;
     }
 
+    const tab = getActiveTab();
+    const session = tab.editSession;
+    const stillEditing = () => state.isEditing && getActiveTab() === tab && tab.editSession === session;
     let sourcePath = state.editingSourcePath || state.currentFilePath || "";
     if (!isUsableMarkdownSourcePath(sourcePath)) {
         const saved = await saveCurrentDocumentAs();
-        if (!saved) return null;
+        if (!saved || !stillEditing()) return null;
         sourcePath = state.editingSourcePath || state.currentFilePath || "";
     }
     if (!isUsableMarkdownSourcePath(sourcePath)) {
@@ -958,15 +964,13 @@ async function ensureDocumentReadyForTranslation() {
 
     if (hasUnsavedEditorChanges()) {
         const ok = await AskConfirm("Save Before Translation", "Save the current document before creating translated copies?", "Save", "Cancel");
-        if (!ok) return null;
+        if (!ok || !stillEditing()) return null;
         const saved = await saveCurrentDocument({ confirm: false, exitAfterSave: false });
-        if (!saved) return null;
+        if (!saved || !stillEditing()) return null;
     }
 
-    return {
-        sourcePath,
-        content: getCurrentEditorText(),
-    };
+    if (hasUnsavedEditorChanges() || sourcePath !== (state.editingSourcePath || state.currentFilePath)) return null;
+    return captureEdit(state, cmView);
 }
 
 function getTranslationAIConfig() {
@@ -993,24 +997,37 @@ function getTranslationAIConfig() {
     };
 }
 
-async function insertTranslatedDocumentLinks(sourcePath, targets) {
+export function applyDocumentEdit(request, text, mode) {
+    const applied = applyCapturedEdit(state, cmView, request, text, mode, tab => {
+        tab.title = deriveTabTitle(tab.path, tab.currentMarkdownSource);
+        syncEditorStateToBackend();
+        renderTabs();
+    });
+    if (!applied) {
+        showToast('Document changed or closed. The requested edit was not applied.', 'warning');
+    } else if (state.activeTabId === request.tabId && state.editingPreviewPath === request.path) {
+        renderMarkdown(getCurrentEditorText());
+    }
+    return applied;
+}
+
+async function insertTranslatedDocumentLinks(request, targets) {
     const lines = [];
     for (const target of targets) {
-        const relPath = await GetRelativePath(sourcePath, target.path);
+        const relPath = await GetRelativePath(request.path, target.path);
         const title = target.nativeName && target.nativeName !== target.name
             ? `${target.name} (${target.nativeName})`
             : target.name;
         lines.push(`[${title}](${formatMarkdownDestination(relPath)})`);
     }
-    if (lines.length === 0) return;
-    insertPlainTextAtCursor(`${lines.join('\n')}\n`);
-    renderMarkdown(getCurrentEditorText());
-    cmView?.focus();
+    return !lines.length || applyDocumentEdit(request, lines.join('\n') + '\n', 'links');
 }
 
 async function translateCurrentDocument() {
+    const origin = getActiveTab();
+    const current = trackEditSession(state, origin);
     const selectedLanguages = await showTranslationLanguagePrompt();
-    if (!selectedLanguages || selectedLanguages.length === 0) {
+    if (!current() || getActiveTab() !== origin || !selectedLanguages || selectedLanguages.length === 0) {
         return;
     }
 
@@ -1023,8 +1040,9 @@ async function translateCurrentDocument() {
         return;
     }
 
+    let taskId;
     try {
-        const targets = await GetTranslationTargets(ready.sourcePath, selectedLanguages);
+        const targets = await GetTranslationTargets(ready.path, selectedLanguages);
         const existing = targets.filter(target => target.exists);
         if (existing.length > 0) {
             const message = `These translated files already exist:\n\n${existing.map(target => target.fileName).join('\n')}\n\nOverwrite them?`;
@@ -1036,21 +1054,22 @@ async function translateCurrentDocument() {
             label: "Starting translation...",
             run: async ({ isCancelled }) => {
                 throwIfQueuedTaskCancelled(isCancelled);
-                const taskId = beginProgressTask("Starting translation...", 0);
+                taskId = beginProgressTask("Starting translation...", 0);
                 const result = await TranslateDocumentCopies({
-                    sourcePath: ready.sourcePath,
-                    content: ready.content,
+                    sourcePath: ready.path,
+                    content: ready.docText,
                     languages: selectedLanguages,
                     ai: aiConfig,
                     overwriteExisting: existing.length > 0,
                 });
                 throwIfQueuedTaskCancelled(isCancelled);
-                if (!isProgressTaskActive(taskId)) return;
+                throwIfTaskCancelled(taskId);
                 const sidebar = await import('./main-sidebar.js');
                 await sidebar.updateFileTree({ forceRefresh: true });
-                await insertTranslatedDocumentLinks(ready.sourcePath, result.targets || []);
-                showToast("Translated documents created.", "check_circle");
-                finishProgressTask(taskId);
+                throwIfQueuedTaskCancelled(isCancelled);
+                if (await insertTranslatedDocumentLinks(ready, result.targets || [])) {
+                    showToast("Translated documents created.", "check_circle");
+                }
             },
         });
     } catch (error) {
@@ -1061,7 +1080,7 @@ async function translateCurrentDocument() {
         LogError(`TranslateDocumentCopies failed: ${error?.message || error}`);
         showToast(error?.message || "Failed to translate document.", "error", 4200);
     } finally {
-        hideProgress();
+        if (taskId) finishProgressTask(taskId);
     }
 }
 
@@ -1176,12 +1195,16 @@ export function showViewerTranslationPrompt() {
 }
 
 export async function translateViewerDocument() {
+    const owner = getActiveTab();
+    const sourcePath = state.currentFilePath;
+    const content = state.currentMarkdownSource;
+    const current = () => owner === getActiveTab() && sourcePath === state.currentFilePath &&
+        !state.isEditing && state.currentMarkdownSource === content;
     const selected = await showViewerTranslationPrompt();
-    if (!selected) {
+    if (!selected || !current()) {
         return;
     }
 
-    const sourcePath = state.currentFilePath;
     if (!sourcePath || sourcePath === '__home__') {
         showToast("Open a Markdown document first.");
         return;
@@ -1193,6 +1216,7 @@ export async function translateViewerDocument() {
         return;
     }
 
+    let taskId;
     try {
         let existing = [];
         if (selected.createFile) {
@@ -1209,28 +1233,28 @@ export async function translateViewerDocument() {
             label: "Starting translation...",
             run: async ({ isCancelled }) => {
                 throwIfQueuedTaskCancelled(isCancelled);
-                const taskId = beginProgressTask("Starting translation...", 0);
+                taskId = beginProgressTask("Starting translation...", 0);
                 const result = await TranslateDocumentCopies({
                     sourcePath: sourcePath,
-                    content: state.currentMarkdownSource || "",
+                    content: content || "",
                     languages: [selected.target],
                     ai: aiConfig,
                     overwriteExisting: existing.length > 0,
                     inMemory: !selected.createFile
                 });
                 throwIfQueuedTaskCancelled(isCancelled);
-                if (!isProgressTaskActive(taskId)) return;
+                throwIfTaskCancelled(taskId);
 
                 if (selected.createFile) {
                     const sidebar = await import('./main-sidebar.js');
                     await sidebar.updateFileTree({ forceRefresh: true });
                     
-                    if (result.targets && result.targets.length > 0) {
+                    if (current() && result.targets?.length) {
                         const targetPath = result.targets[0].path;
                         await openPath(targetPath, { newTab: false, pushHistory: true });
                     }
                     showToast("Translated document created.", "check_circle");
-                } else {
+                } else if (current()) {
                     if (result.translations && result.translations[selected.target.code]) {
                         const translatedText = result.translations[selected.target.code];
                         await renderMarkdown(translatedText);
@@ -1239,7 +1263,7 @@ export async function translateViewerDocument() {
                         showToast("Translation failed: Empty response.", "error");
                     }
                 }
-                finishProgressTask(taskId);
+
             },
         });
     } catch (error) {
@@ -1250,7 +1274,7 @@ export async function translateViewerDocument() {
         LogError(`TranslateDocumentCopies failed: ${error?.message || error}`);
         showToast(error?.message || "Failed to translate document.", "error", 4200);
     } finally {
-        hideProgress();
+        if (taskId) finishProgressTask(taskId);
     }
 }
 
@@ -1501,15 +1525,12 @@ function focusSpellcheckSuggestion(index) {
 
     const normalizedIndex = ((index % suggestions.length) + suggestions.length) % suggestions.length;
     const suggestion = suggestions[normalizedIndex];
-    cmView.dispatch({
-        selection: { anchor: suggestion.start, head: suggestion.end },
-        effects: EditorView.scrollIntoView(suggestion.start, {
-            y: 'nearest',
-            yMargin: SPELLCHECK_SCROLL_MARGIN,
-        }),
-    });
+    hideSpellcheckTooltip();
+    cmView.dispatch({ selection: { anchor: suggestion.start, head: suggestion.end } });
     activeSpellcheckSuggestionId = suggestion.id;
-    requestAnimationFrame(() => {
+    updateSpellcheckNavigator();
+    scrollToEditorPosition(cmView, suggestion.start, 'center', () => {
+        if (activeSpellcheckSuggestionId !== suggestion.id) return;
         showSpellcheckTooltip(suggestion);
         updateSpellcheckNavigator();
     });
@@ -1725,6 +1746,7 @@ function hideSpellcheckChrome() {
 }
 
 export function clearTransientEditorOverlays() {
+    stopDocumentScroll();
     hideSpellcheckChrome();
     hidePromptBox({ restoreEditorFocus: false, preserveSupport: true });
 }
@@ -1855,6 +1877,7 @@ function bindEditorScrollSync() {
 }
 
 function schedulePreviewRender(content, delay = 100, editorTopLine = getTopVisibleLineNumber()) {
+    if (state.editingPreviewPath && state.editingPreviewPath !== state.editingSourcePath) return;
     clearTimeout(window._renderTimer);
     window._renderTimer = setTimeout(() => {
         if (content === lastRenderedPreviewContent) {
@@ -1877,6 +1900,7 @@ function schedulePreviewRender(content, delay = 100, editorTopLine = getTopVisib
 }
 
 function updatePreviewForEditorChange(update) {
+    if (state.editingPreviewPath && state.editingPreviewPath !== state.editingSourcePath) return;
     const nextDocText = update.state.doc.toString();
     const nextCursorLine = getCursorLineNumber(update.state);
 
@@ -2744,12 +2768,8 @@ export function syncEditorSessionFromState() {
             selection: EditorSelection.single(nextSelection.anchor, nextSelection.head),
             annotations: Transaction.addToHistory.of(false)
         });
-    } else if (activeTab?.editorState) {
-        activeTab.editorState = null;
-    }
-
-    const currentContent = cmView.state.doc.toString();
-    if (currentContent !== nextContent) {
+    } else {
+        // Even identical buffers must not inherit another editor's undo stack.
         clearSpellcheckSuggestions();
         resetEditorHistoryAroundSync(() => {
             cmView.dispatch({
@@ -2758,14 +2778,6 @@ export function syncEditorSessionFromState() {
                 annotations: Transaction.addToHistory.of(false)
             });
         });
-    } else {
-        const currentSelection = cmView.state.selection.main;
-        if (currentSelection.anchor !== nextSelection.anchor || currentSelection.head !== nextSelection.head) {
-            cmView.dispatch({
-                selection: EditorSelection.single(nextSelection.anchor, nextSelection.head),
-                annotations: Transaction.addToHistory.of(false)
-            });
-        }
     }
 
     state.editorSelection = nextSelection;
@@ -2797,7 +2809,7 @@ export function syncEditorSessionFromState() {
     const restoreTopLine = Math.max(1, Math.round(Number(state.editorTopLine) || 1));
     const restoreScrollTop = Math.max(0, Number(state.editorScrollTop) || 0);
     requestAnimationFrame(() => {
-        if (!state.isEditing || !cmView?.scrollDOM) {
+        if (getActiveTab() !== activeTab || !state.isEditing || !cmView?.scrollDOM) {
             return;
         }
         restoreEditorViewPosition(restoreTopLine, restoreScrollTop);
@@ -2818,6 +2830,7 @@ export function syncEditorSessionFromState() {
 
 function restoreEditorViewPosition(topLine, fallbackScrollTop = 0) {
     if (!cmView?.scrollDOM) return;
+    const owner = getActiveTab();
     const targetLine = Math.max(1, Math.min(topLine, cmView.state.doc.lines));
     try {
         const line = cmView.state.doc.line(targetLine);
@@ -2825,7 +2838,7 @@ function restoreEditorViewPosition(topLine, fallbackScrollTop = 0) {
             effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 0 })
         });
         requestAnimationFrame(() => {
-            if (!state.isEditing || !cmView?.scrollDOM) return;
+            if (owner !== getActiveTab() || !state.isEditing || !cmView?.scrollDOM) return;
             const visibleLine = getTopVisibleLineNumber(cmView);
             if (Math.abs(visibleLine - targetLine) > 1 && fallbackScrollTop > 0) {
                 cmView.scrollDOM.scrollTop = fallbackScrollTop;
@@ -2920,7 +2933,13 @@ export async function createNewDocument() {
     }
 }
 
+let languageRequest = 0;
+
 export async function updateEditorLanguageForPath(filePath) {
+    const request = ++languageRequest;
+    const owner = getActiveTab();
+    const current = () => request === languageRequest && owner === getActiveTab() && state.isEditing &&
+        (state.editingSourcePath || state.currentFilePath) === filePath;
     if (!cmView) return;
     const type = documentTypeFromPath(filePath);
     if (type === 'markdown') {
@@ -2935,13 +2954,14 @@ export async function updateEditorLanguageForPath(filePath) {
         if (desc) {
             try {
                 const support = await desc.load();
-                if (cmView) {
+                if (cmView && current()) {
                     cmView.dispatch({
                         effects: languageCompartment.reconfigure(support)
                     });
                 }
                 return;
             } catch (e) {
+                if (!current()) return;
                 console.warn('Failed to load language support for', filePath, e);
             }
         }
@@ -2962,6 +2982,8 @@ export function enterEditMode() {
     clearSpellcheckSuggestions();
     initCodeMirror();
 
+    const editingTab = getActiveTab();
+    if (editingTab) editingTab.editSession = (editingTab.editSession || 0) + 1;
     state.isEditing = true;
     state.editorOriginalContent = state.currentMarkdownSource;
     state.editingSourcePath = state.currentFilePath;
@@ -3022,12 +3044,15 @@ export function enterEditMode() {
 
 export async function exitEditMode(didSave = false) {
     if (!state.isEditing) return;
+    stopDocumentScroll();
     hideLinkTooltip();
     clearSpellcheckSuggestions();
     hidePromptBox({ restoreEditorFocus: false, immediate: true });
     closeSlashMenu();
     clearTimeout(window._renderTimer);
 
+    const leavingTab = getActiveTab();
+    if (leavingTab) delete leavingTab.linkedPreviewContent;
     state.isEditing = false;
     state.editingSourcePath = "";
     state.editingSourceFolder = "";
@@ -3046,7 +3071,7 @@ export async function exitEditMode(didSave = false) {
 
     if (didSave) {
         const { reloadCurrent } = await import('./main-navigation.js');
-        await reloadCurrent();
+        if (getActiveTab() === leavingTab && !state.isEditing) await reloadCurrent();
     } else {
         state.currentMarkdownSource = state.editorOriginalContent;
         const tab = getActiveTab();
@@ -3072,13 +3097,16 @@ export function isEditingDocumentPath(path) {
     return sourcePath === path;
 }
 
-export function applyEditedDocumentRename(oldPath, newPath) {
+export function applyEditedDocumentRename(oldPath, newPath, directory = false) {
     if (!oldPath || !newPath || oldPath === newPath) return;
 
-    const updatePath = value => value === oldPath ? newPath : value;
+    const updatePath = value => renamedPath(value, oldPath, newPath, directory);
+    renameClosedTabs(oldPath, newPath, directory);
     const updateTab = tab => {
         if (!tab) return;
-        const pathChanged = tab.path === oldPath;
+        const pathChanged = tab.path !== updatePath(tab.path);
+        tab.editorSelections = Object.fromEntries(Object.entries(tab.editorSelections || {})
+            .map(([path, value]) => [updatePath(path), value]));
         tab.path = updatePath(tab.path);
         tab.currentFolder = getPathDirname(tab.path);
         tab.editingSourcePath = updatePath(tab.editingSourcePath);
@@ -3091,7 +3119,7 @@ export function applyEditedDocumentRename(oldPath, newPath) {
             path: updatePath(item.path),
         }));
         if (pathChanged) {
-            tab.title = deriveTabTitle(newPath, tab.currentMarkdownSource || state.currentMarkdownSource || "");
+            tab.title = deriveTabTitle(tab.path, tab.currentMarkdownSource || "");
         }
     };
 
@@ -3116,17 +3144,20 @@ export function applyEditedDocumentRename(oldPath, newPath) {
 }
 
 export async function saveCurrentDocument({ confirm = true, exitAfterSave = true } = {}) {
-    if (!cmView) return;
+    if (!cmView || !state.isEditing) return false;
     const contentToSave = cmView.state.doc.toString();
     const targetPath = state.editingSourcePath || state.currentFilePath;
+    const original = state.editorOriginalContent;
     const savingTabId = state.activeTabId;
     const savingTab = getActiveTab();
+    const current = trackEditSession(state, savingTab);
     const dialogMessage = formatSaveDialogMessage(savingTab?.title, "Do you want to save changes to the file?");
     if (confirm) {
         const ok = await AskConfirm("Save Changes", dialogMessage, "Save", "Cancel");
         if (!ok) return false;
     }
 
+    if (!current()) return false;
     if (isMobilePlatform() && isMobileUntitledPath(targetPath)) {
         const saved = state.activeTabId === savingTabId
             ? await saveCurrentDocumentAs()
@@ -3136,21 +3167,18 @@ export async function saveCurrentDocument({ confirm = true, exitAfterSave = true
     }
 
     try {
-        await SaveFile(targetPath, contentToSave);
+        await SaveFileIfUnchanged(targetPath, contentToSave, original);
+        if (!current()) return false;
         showToast("File saved successfully.", "check_circle");
         if (savingTab) {
             savingTab.title = deriveTabTitle(targetPath, contentToSave);
             savingTab.currentMarkdownSource = state.activeTabId === savingTabId
                 ? getCurrentEditorText() : savingTab.currentMarkdownSource;
             savingTab.editorOriginalContent = contentToSave;
-            savingTab.editingPreviewPath = savingTab.editingSourcePath || targetPath;
-            savingTab.editingPreviewFolder = savingTab.editingSourceFolder || getPathDirname(targetPath);
         }
         if (state.activeTabId === savingTabId) {
             state.editorOriginalContent = contentToSave;
             state.currentMarkdownSource = getCurrentEditorText();
-            state.editingPreviewPath = state.editingSourcePath || targetPath;
-            state.editingPreviewFolder = state.editingSourceFolder || getPathDirname(targetPath);
             if (exitAfterSave && !hasUnsavedEditorChanges()) {
                 await exitEditMode(true);
             }
@@ -3160,22 +3188,24 @@ export async function saveCurrentDocument({ confirm = true, exitAfterSave = true
         return true;
     } catch (error) {
         LogError(`Save failed: ${error}`);
-        showToast("Failed to save file.", "error");
+        showToast(error?.message || String(error), "error", 5000);
         return false;
     }
 }
 
 export async function saveCurrentDocumentAs() {
-    if (!cmView) return false;
+    if (!cmView || !state.isEditing) return false;
 
     const contentToSave = cmView.state.doc.toString();
     const currentPath = state.editingSourcePath || state.currentFilePath || "";
     const defaultName = basename(currentPath) || "Untitled.md";
     const savingTabId = state.activeTabId;
     const savingTab = getActiveTab();
+    const current = trackEditSession(state, savingTab);
     if (isMobilePlatform()) {
         try {
             const saved = await saveDocumentAsForCurrentPlatform(defaultName, contentToSave);
+            if (!current()) return false;
             if (saved) {
                 if (state.activeTabId === savingTabId) {
                     state.currentMarkdownSource = getCurrentEditorText();
@@ -3198,10 +3228,20 @@ export async function saveCurrentDocumentAs() {
         }
     }
     const selectedPath = await ShowSaveFileDialog(defaultName);
-    if (!selectedPath) return false;
+    if (!selectedPath || !current()) return false;
 
     try {
+        if (selectedPath === currentPath) {
+            return savingTab === getActiveTab()
+                ? saveCurrentDocument({ confirm: false, exitAfterSave: false })
+                : saveTabDocument(savingTab, { confirm: false });
+        }
+        if (state.tabs.some(tab => tab !== savingTab && (tab.editingSourcePath || tab.path) === selectedPath)) {
+            showToast('This file is open in another tab. Choose a different name.', 'warning');
+            return false;
+        }
         await SaveFile(selectedPath, contentToSave);
+        if (!current()) return false;
 
         const selectedFolder = getPathDirname(selectedPath);
         if (savingTab) {
@@ -3252,7 +3292,7 @@ export async function saveCurrentDocumentAs() {
         return true;
     } catch (error) {
         LogError(`Save As failed: ${error}`);
-        showToast("Failed to save file.", "error");
+        showToast(error?.message || String(error), "error", 5000);
         return false;
     }
 }
@@ -3261,6 +3301,8 @@ export async function saveTabDocument(tab, { confirm = true } = {}) {
     if (!tab) return false;
     const contentToSave = tab.currentMarkdownSource || "";
     const targetPath = tab.editingSourcePath || tab.path;
+    const original = tab.editorOriginalContent;
+    const current = trackEditSession(state, tab);
     const dialogMessage = formatSaveDialogMessage(tab.title, "Do you want to save changes to the file?");
 
     if (confirm) {
@@ -3269,9 +3311,11 @@ export async function saveTabDocument(tab, { confirm = true } = {}) {
     }
 
 
+    if (!current()) return false;
     if (isMobilePlatform() && isMobileUntitledPath(targetPath)) {
         try {
             const saved = await saveDocumentAsForCurrentPlatform(basename(targetPath) || 'Untitled.md', contentToSave);
+            if (!current()) return false;
             if (saved) {
                 tab.editorOriginalContent = contentToSave;
                 if (state.activeTabId === tab.id) state.editorOriginalContent = contentToSave;
@@ -3289,19 +3333,18 @@ export async function saveTabDocument(tab, { confirm = true } = {}) {
     }
 
     try {
-        await SaveFile(targetPath, contentToSave);
+        await SaveFileIfUnchanged(targetPath, contentToSave, original);
+        if (!current()) return false;
         tab.editorOriginalContent = contentToSave;
         if (state.activeTabId === tab.id) state.editorOriginalContent = contentToSave;
         // Keep any edits made while this background save was in flight.
-        tab.editingPreviewPath = tab.editingSourcePath || targetPath;
-        tab.editingPreviewFolder = tab.editingSourceFolder || getPathDirname(targetPath);
         showToast("File saved successfully.", "check_circle");
         syncEditorStateToBackend();
         renderTabs();
         return true;
     } catch (error) {
         LogError(`Save failed: ${error}`);
-        showToast("Failed to save file.", "error");
+        showToast(error?.message || String(error), "error", 5000);
         return false;
     }
 }
@@ -3316,8 +3359,10 @@ async function handleSave() {
 async function handleCancel() {
     if (hasUnsavedEditorChanges()) {
         const activeTab = getActiveTab();
+        const current = trackEditSession(state, activeTab);
+        const draft = getCurrentEditorText();
         const ok = await AskConfirm("Unsaved Changes", formatSaveDialogMessage(activeTab?.title, "You have unsaved changes. Discard them?"), "Discard", "Cancel");
-        if (!ok) return;
+        if (!ok || !current() || activeTab !== getActiveTab() || draft !== getCurrentEditorText()) return;
     }
     exitEditMode(false);
 }
@@ -3454,8 +3499,9 @@ export function insertTextAtCursor(prefix, suffix) {
 }
 
 export async function insertFileLink(filePath, isImage = false) {
-    if (!cmView || !filePath) return;
+    if (!cmView || !filePath || !state.isEditing) return;
 
+    const request = captureEdit(state, cmView);
     let displayPath = filePath;
     try {
         const base = state.editingSourcePath || state.currentFilePath || "";
@@ -3470,16 +3516,7 @@ export async function insertFileLink(filePath, isImage = false) {
     const formattedPath = formatMarkdownDestination(displayPath);
     const fileName = basename(filePath);
     const prefix = isImage ? `![${fileName}](` : `[${fileName}](`;
-    const suffix = `)`;
-
-    insertTextAtCursor(prefix, suffix);
-
-    // Replace the inner text (fileName) with the formatted path
-    const selection = cmView.state.selection.main;
-    cmView.dispatch({
-        changes: { from: selection.from, to: selection.to, insert: formattedPath },
-        selection: { anchor: selection.from + formattedPath.length }
-    });
+    applyDocumentEdit(request, prefix + formattedPath + ')', 'links');
 }
 
 
@@ -3688,33 +3725,39 @@ export function getRedoDepth() {
 }
 
 async function insertLink() {
+    const tab = getActiveTab();
+    const current = trackEditSession(state, tab);
     const choice = await AskConfirm("Insert Link", "Would you like to enter a URL manually or select a local file?", "Local File", "Manual URL");
+    if (!current() || tab !== getActiveTab()) return;
     if (choice) {
         const absPath = await SelectDocument(state.currentFilePath);
-        if (absPath) {
+        if (absPath && current() && tab === getActiveTab()) {
             const relPath = await GetRelativePath(state.currentFilePath, absPath);
-            insertTextAtCursor('[', `](${formatMarkdownDestination(relPath)})`);
+            if (current() && tab === getActiveTab()) insertTextAtCursor('[', `](${formatMarkdownDestination(relPath)})`);
         }
         return;
     }
 
     const url = await showTextPrompt("Insert Link", "Enter link URL:", "https://");
-    if (url) insertTextAtCursor('[', `](${formatMarkdownDestination(url)})`);
+    if (url && current() && tab === getActiveTab()) insertTextAtCursor('[', `](${formatMarkdownDestination(url)})`);
 }
 
 async function insertImage() {
+    const tab = getActiveTab();
+    const current = trackEditSession(state, tab);
     const choice = await AskConfirm("Insert Image", "Would you like to enter an image URL manually or select a local image?", "Local File", "Manual URL");
+    if (!current() || tab !== getActiveTab()) return;
     if (choice) {
         const absPath = await SelectImage(state.currentFilePath);
-        if (absPath) {
+        if (absPath && current() && tab === getActiveTab()) {
             const relPath = await GetRelativePath(state.currentFilePath, absPath);
-            insertTextAtCursor('![', `](${formatMarkdownDestination(relPath)})`);
+            if (current() && tab === getActiveTab()) insertTextAtCursor('![', `](${formatMarkdownDestination(relPath)})`);
         }
         return;
     }
 
     const url = await showTextPrompt("Insert Image", "Enter image URL:", "https://");
-    if (url) insertTextAtCursor('![', `](${formatMarkdownDestination(url)})`);
+    if (url && current() && tab === getActiveTab()) insertTextAtCursor('![', `](${formatMarkdownDestination(url)})`);
 }
 
 function insertCodeBlock() {
@@ -3941,8 +3984,8 @@ function insertPageInfoFrontMatter() {
     if (existing.hasFrontMatter) {
         cmView.dispatch({
             selection: { anchor: existing.yamlStart, head: existing.yamlEnd },
-            scrollIntoView: true,
         });
+        scrollToEditorPosition(cmView, existing.yamlStart, 'start');
         cmView.focus();
         showToast('Page Info already exists.');
         return;
@@ -3972,23 +4015,8 @@ export function scrollEditorToLine(lineNumber) {
     try {
         const targetLine = Math.max(1, Math.min(lineNumber, cmView.state.doc.lines));
         const line = cmView.state.doc.line(targetLine);
-        cmView.dispatch({
-            effects: EditorView.scrollIntoView(line.from, { y: 'start', yMargin: 20 })
-        });
-        requestAnimationFrame(() => {
-            const lineBlock = cmView.lineBlockAt(line.from);
-            const editorScroller = cmView.scrollDOM;
-            if (lineBlock && editorScroller) {
-                editorScroller.scrollTo({
-                    top: Math.max(0, lineBlock.top - 20),
-                    behavior: 'smooth'
-                });
-            }
-            scrollPreviewToEditorLine(targetLine);
-            requestAnimationFrame(() => {
-                scrollPreviewToEditorLine(targetLine);
-            });
-        });
+        scrollToEditorPosition(cmView, line.from, 'start');
+        scrollPreviewToEditorLine(targetLine, true);
     } catch (e) {
         console.warn('Failed to scroll editor to line:', lineNumber, e);
     }

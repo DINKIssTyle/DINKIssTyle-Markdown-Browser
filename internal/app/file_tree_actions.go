@@ -79,6 +79,8 @@ func (a *App) DuplicateFileTreePath(path string) (string, error) {
 }
 
 func (a *App) DeleteFileTreePath(path string) error {
+	a.documentWriteMu.Lock()
+	defer a.documentWriteMu.Unlock()
 	path = strings.TrimSpace(path)
 	if path == "" {
 		return fmt.Errorf("path is required")
@@ -90,6 +92,8 @@ func (a *App) DeleteFileTreePath(path string) error {
 }
 
 func (a *App) RenameFileTreePath(path string, newName string) (string, error) {
+	a.documentWriteMu.Lock()
+	defer a.documentWriteMu.Unlock()
 	path = strings.TrimSpace(path)
 	newName = strings.TrimSpace(newName)
 	if path == "" {

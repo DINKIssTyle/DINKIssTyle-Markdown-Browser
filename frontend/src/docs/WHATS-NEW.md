@@ -21,6 +21,18 @@ If you are satisfied with DKST Markdown Browser, try **DKST Text Flow**. It help
 
 <div align="center" style="font-size: 1.2rem; font-weight: 700;"> A Lightweight and Elegant Cross-Platform<br>Markdown Viewer & Editor!<br><br>Now available on Windows, macOS, Linux, iOS, iPadOS, and Android.<br><br></div>
 
+## 3.1.2
+### 🎛️ Common
+* **Markdown Links** — Table of contents links now work with numbered headings and headings in Korean. Use Back and Forward to return to your previous reading position or revisit the linked section.
+* **Smooth Scrolling** — Scrolling gradually speeds up and slows down when you follow a link within a document, select a heading in the sidebar, or jump to a search result.
+* **Editing Across Tabs** — AI edits and links to translated documents are applied only to the tab where you started the task. If the original text changes in the meantime, the editor skips the automatic edit.
+* **Files and Folders** — Deleting a file you’re previewing keeps the original document open in the editor. Renaming a folder also updates the paths of open documents inside it.
+* **Save Conflict Protection** — If another tab or app has saved changes to the file, you’ll see a warning before your edits can overwrite them.
+
+## 3.1.1
+### 🎛️ Common
+* **New AI Providers** — You can now select Anthropic (Claude API) or oMLX in Settings for AI editing, document translation, and spell checking.
+
 ## 3.1.0
 ### 🎛️ Common
 * **Code optimization and fix potential tab bugs**

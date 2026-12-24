@@ -3,6 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { scrollToElement } from './smooth-scroll.mjs';
 import { cmView } from './editor-view.js';
 import { state, el, getScroller, escapeRegex, escapeAttr, escapeHTML, getPathDirname, basename } from './main-state.js';
 import { SearchMarkdown, CancelAIRequest } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
@@ -620,17 +621,7 @@ function activateHl(index) {
     hlMatches.forEach((mark, idx) => mark.classList.toggle('active', idx === index));
     const mark = hlMatches[index];
     if (!mark) return;
-    try {
-        mark.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } catch (_) {
-        const scroller = getScroller();
-        if (scroller && mark) {
-            const markRect = mark.getBoundingClientRect();
-            const scrollerRect = scroller.getBoundingClientRect();
-            const targetTop = scroller.scrollTop + markRect.top - scrollerRect.top - (scroller.clientHeight / 2);
-            scroller.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-        }
-    }
+    scrollToElement(getScroller(), mark, 'center');
 }
 
 function updateHlCounter() {

@@ -28,16 +28,18 @@ function searchHarness() {
     const names = ['edFindReplace', 'editorFindBar', 'editorFindInput', 'editorFindCount', 'editorFindPrev', 'editorFindNext', 'editorFindDone', 'editorFindReplaceCheck', 'editorReplaceRow', 'editorReplaceInput', 'editorReplaceOne', 'editorReplaceAll'];
     const el = Object.fromEntries(names.map(name => [name, element()]));
     const transactions = [];
+    const jumps = [];
     const view = {
         state: EditorState.create({ doc: 'foo bar foo' }), focus() {},
         dispatch(spec) { transactions.push(spec); this.state = this.state.update(spec).state; },
     };
     const api = controller('editor-search.js', {
         state: { isEditing: true }, el, cmView: view, SearchCursor,
+        scrollToEditorPosition: (_, pos) => jumps.push(pos),
         debounce: callback => callback, showToast() {},
     }, ['openFindBar', 'bindEditorSearchEvents', 'updateFindMatchesDebounced']);
     api.bindEditorSearchEvents();
-    return { api, el, view, transactions };
+    return { api, el, view, transactions, jumps };
 }
 
 test('extracted editor search navigates and replaces matches using the current document', () => {
@@ -48,6 +50,7 @@ test('extracted editor search navigates and replaces matches using the current d
     h.el.editorFindNext.onclick();
     assert.equal(h.view.state.selection.main.from, 8);
     h.el.editorFindPrev.onclick();
+    assert.deepEqual(h.jumps, [0, 8, 0]);
     h.el.editorReplaceInput.value = 'X';
     h.el.editorReplaceOne.onclick();
     assert.equal(h.view.state.doc.toString(), 'X bar foo');
@@ -65,6 +68,7 @@ test('refreshing search after a tab document change does not jump the editor scr
     assert.equal(h.el.editorFindCount.textContent, '1 of 1');
     assert.equal(h.view.state.selection.main.from, 4);
     assert.equal(h.transactions.at(-1).scrollIntoView, false);
+    assert.deepEqual(h.jumps, [0]);
 });
 
 test('extracted pane layout preserves orientation, keyboard resizing and preview controls', () => {

@@ -177,7 +177,7 @@ func TestConfirmUnsavedSessions(t *testing.T) {
 				response := tc.responses[prompts]
 				prompts++
 				return response
-			}, func(path, content string) error {
+			}, func(path, content, original string) error {
 				saves++
 				if path == "/b.md" && content != "second content" {
 					t.Fatal("wrong content saved for background tab")

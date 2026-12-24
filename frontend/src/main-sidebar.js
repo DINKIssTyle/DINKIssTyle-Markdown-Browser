@@ -3,6 +3,7 @@
  * Copyright (C) 2026 DINKI'ssTyle. All rights reserved.
  */
 
+import { scrollToElement, smoothScrollTo } from './smooth-scroll.mjs';
 import {
     state, el, HOME_SCREEN_PATH,
     getPathDirname, documentTypeFromPath, basename,
@@ -10,6 +11,7 @@ import {
     isSupportedPreviewPath, isImagePath, isEditableDocumentType,
 } from './main-state.js';
 import { handleSearch, updateSearchClearButton, handleSearchInputKeydown, clearSearchInput } from './main-ui.js';
+import { dirtyDocumentsUnder } from './document-paths.mjs';
 import { debounce } from './main-state.js';
 import { showTextPrompt } from './main-dialogs.js';
 import {
@@ -194,11 +196,11 @@ export function updateOutline() {
             if (window.innerWidth <= 768) {
                 closeSidebar();
             }
+            const owner = state.activeTabId;
             setTimeout(() => {
-                getScroller().scrollTo({ top: 0, behavior: 'smooth' });
-                if (state.isEditing) {
-                    scrollEditorToLine(1);
-                }
+                if (state.activeTabId !== owner) return;
+                if (state.isEditing) scrollEditorToLine(1);
+                else smoothScrollTo(getScroller(), 0);
             }, 60);
         });
     });
@@ -219,12 +221,14 @@ export function updateOutline() {
                 closeSidebar();
             }
 
+            const owner = state.activeTabId;
             setTimeout(() => {
+                if (state.activeTabId !== owner) return;
                 if (state.isEditing) {
                     const line = headingObj?.line || parseInt(item.dataset.line) || 1;
                     scrollEditorToLine(line);
                 } else if (headingObj?.el) {
-                    scrollPreviewHeadingToTop(headingObj.el);
+                    scrollToElement(getScroller(), headingObj.el);
                 }
             }, 60);
         };
@@ -251,24 +255,6 @@ export function updateOutline() {
     bindListKeyboardNavigation(el.markdownOutline, '.outline-item:not(.is-outline-hidden)');
 }
 
-function scrollPreviewHeadingToTop(heading) {
-    if (!heading) return;
-    try {
-        heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } catch (_) {
-        const scroller = getScroller();
-        if (scroller && heading) {
-            const scrollerRect = scroller.getBoundingClientRect();
-            const headingRect = heading.getBoundingClientRect();
-            const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-            const targetTop = scroller.scrollTop + (headingRect.top - scrollerRect.top);
-            scroller.scrollTo({
-                top: Math.min(maxScrollTop, Math.max(0, targetTop)),
-                behavior: 'smooth',
-            });
-        }
-    }
-}
 import { copyTextToClipboard, showToast } from './main-ui.js';
 import { persistAppSettings } from './main-settings.js';
 
@@ -1010,9 +996,7 @@ function showFileTreeContextMenu(event, path, isDir) {
                 }
 
                 const renamedPath = await RenameFileTreePath(path, trimmedName);
-                if (!isDir) {
-                    applyEditedDocumentRename(path, renamedPath);
-                }
+                applyEditedDocumentRename(path, renamedPath, isDir);
                 await updateFileTree({ forceRefresh: true });
                 showToast(`${isDir ? 'Folder' : 'File'} renamed.`, 'drive_file_rename_outline');
             } catch (error) {
@@ -1048,17 +1032,22 @@ function showFileTreeContextMenu(event, path, isDir) {
     if (deleteBtn) {
         deleteBtn.onclick = async () => {
             closeFileTreeContextMenu();
+            const confirmed = dirtyDocumentsUnder(state, path, isDir);
+            const warning = confirmed.size
+                ? '\n\nUnsaved changes will also be discarded in:\n' + state.tabs
+                    .filter(tab => confirmed.has(tab.id)).map(tab => tab.path).join('\n')
+                : '';
             const ok = await AskConfirm(
                 "Delete",
-                `Delete this ${isDir ? 'folder' : 'file'}?\n\n${basename(path)}\n\nThis cannot be undone.`,
-                "Delete",
+                `Delete this ${isDir ? 'folder' : 'file'}?\n\n${basename(path)}${warning}\n\nThis cannot be undone.`,
+                confirmed.size ? "Delete and Discard" : "Delete",
                 "Cancel",
             );
             if (!ok) return;
             try {
                 await DeleteFileTreePath(path);
                 const { discardTabsForDeletedPath } = await import('./main-tabs.js');
-                await discardTabsForDeletedPath(path, { isDirectory: isDir });
+                await discardTabsForDeletedPath(path, { isDirectory: isDir, confirmed });
                 await updateFileTree({ forceRefresh: true });
                 showToast(`${isDir ? 'Folder' : 'File'} deleted.`, 'delete');
             } catch (error) {

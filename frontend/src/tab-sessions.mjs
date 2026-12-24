@@ -10,8 +10,19 @@ export function collectUnsavedSessions(state) {
             IsEditing: true,
             HasUnsaved: true,
             CurrentPath: editor.editingSourcePath || (active ? state.currentFilePath : tab.path) || '',
+            OriginalContent: editor.editorOriginalContent ?? "",
             Content: content,
             Title: tab.title || '',
         }];
     });
+}
+
+// A tab can outlive several sessions, including a second edit of the same path.
+export function trackEditSession(state, tab) {
+    const session = tab.editSession;
+    const owner = () => state.activeTabId === tab.id ? state : tab;
+    const source = () => owner().editingSourcePath || (owner() === state ? state.currentFilePath : tab.path);
+    const path = source();
+    return () => state.tabs.includes(tab) && tab.editSession === session &&
+        owner().isEditing && source() === path;
 }

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { smoothScrollTo, scrollToElement } from '../src/smooth-scroll.mjs';
 import { findMarkdownHeading } from '../src/markdown-anchor.mjs';
 
 import { controller } from '../test-support/controller.mjs';
@@ -29,7 +30,10 @@ test('anchor history restores scroll positions, supports forward and branches on
     const state = { currentFilePath: path, navIndex: 1, navHistory: [
         { path: '/previous.md', scroll: 20 }, { path, scroll: 0 },
     ] };
-    const scroller = { scrollTop: 125 };
+    const scroller = {
+        scrollTop: 125, scrollHeight: 2500, clientHeight: 500, clientTop: 0,
+        getBoundingClientRect: () => ({ top: 0 }),
+    };
     const tab = {};
     const button = () => ({ querySelector: () => null });
     const el = {
@@ -37,17 +41,17 @@ test('anchor history restores scroll positions, supports forward and branches on
         markdownContainer: {
             querySelector: () => null,
             querySelectorAll: () => ['소개', '설정', '기타'].map((textContent, i) => ({
-                textContent, scrollIntoView() { scroller.scrollTop = (i + 1) * 500; },
+                textContent, getBoundingClientRect: () => ({ top: (i + 1) * 500 - scroller.scrollTop }),
             })),
         },
     };
     const render = controller('main-render.js', {
-        state, el, findMarkdownHeading, CSS: { escape: value => value }, LogInfo() {},
+        state, el, getScroller: () => scroller, scrollToElement, findMarkdownHeading, CSS: { escape: value => value }, LogInfo() {},
         document: { documentElement: { classList: { contains: () => false } } },
         DEFAULT_CONTENT_FONT_SIZE: 16, mermaid: { initialize() {} }, getCurrentAccentColor: () => '#000000',
     }, ['scrollToAnchor', 'hideLinkTooltip']);
     const nav = controller('main-navigation.js', {
-        state, el, ...render, getScroller: () => scroller, getActiveTab: () => tab,
+        state, el, smoothScrollTo, ...render, getScroller: () => scroller, getActiveTab: () => tab,
         isActiveMarkdownEditTab: () => false,
         splitLinkTarget: href => ({ pathPart: '', anchor: href.slice(1) }),
         saveCurrentScroll() { state.navHistory[state.navIndex].scroll = scroller.scrollTop; },

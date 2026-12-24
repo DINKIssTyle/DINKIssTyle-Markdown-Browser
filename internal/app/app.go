@@ -136,6 +136,7 @@ type App struct {
 	settingsPath         string
 	recentPath           string
 	windowStatePath      string
+	documentWriteMu      sync.Mutex
 	storageMu            sync.Mutex
 	mobileStorageReady   bool
 	mu                   sync.Mutex
@@ -158,12 +159,13 @@ type App struct {
 }
 
 type EditorSessionState struct {
-	TabID       string
-	IsEditing   bool
-	HasUnsaved  bool
-	CurrentPath string
-	Content     string
-	Title       string
+	TabID           string
+	IsEditing       bool
+	HasUnsaved      bool
+	CurrentPath     string
+	OriginalContent string
+	Content         string
+	Title           string
 }
 
 func (a *App) beginAIRequest() (context.Context, context.CancelFunc, int64) {
@@ -384,7 +386,7 @@ func (a *App) OnBeforeClose() bool {
 	revision := a.editorStateRevision
 	a.mu.Unlock()
 
-	if confirmUnsavedSessions(sessions, a.AskSaveDiscardCancel, a.SaveFile, a.showError) {
+	if confirmUnsavedSessions(sessions, a.AskSaveDiscardCancel, a.SaveFileIfUnchanged, a.showError) {
 		return true
 	}
 
@@ -614,16 +616,6 @@ func (a *App) ReadFile(path string) (string, error) {
 		return "", err
 	}
 	return string(content), nil
-}
-
-// SaveFile saves the content to a file
-func (a *App) SaveFile(path string, content string) error {
-	resolved := resolvePersistedDocumentPath(path)
-	if err := writeDocumentFile(resolved, []byte(content), 0644); err != nil {
-		return err
-	}
-	log.Printf("document: saved path=%s", resolved)
-	return nil
 }
 
 // ReadImageAsDataURL reads a local image file and returns a data URL for stable rendering.

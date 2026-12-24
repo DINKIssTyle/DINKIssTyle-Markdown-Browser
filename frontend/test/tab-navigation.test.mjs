@@ -2,21 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { trackEditSession } from '../src/tab-sessions.mjs';
 import { controller } from '../test-support/controller.mjs';
 
 function deferred() {
-    let resolve;
-    const promise = new Promise(r => { resolve = r; });
-    return { promise, resolve };
+    let resolve, reject;
+    const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
+    return { promise, resolve, reject };
 }
 function tab(id) { return { id, path: `/${id}.md`, title: id, navHistory: [{ path: `/${id}.md`, scroll: 0 }], navIndex: 0, currentMarkdownSource: id, isEditing: false }; }
-function navigation() {
+function navigation(onError = message => assert.fail(message)) {
     const a = tab('a'), b = tab('b');
     const state = { tabs: [a, b], activeTabId: 'a', currentFilePath: a.path, currentMarkdownSource: 'a', navHistory: a.navHistory, navIndex: 0, isEditing: false };
     const reads = new Map();
     const recent = deferred();
     const api = controller('main-navigation.js', {
-        state, syncEditorStateToBackend() {}, HOME_SCREEN_PATH: '__home__', normalizeFileURLPath: p => p, hideLinkTooltip() {},
+        state, console: { error() {} }, isActiveMarkdownEditTab: () => false, syncEditorStateToBackend() {}, HOME_SCREEN_PATH: '__home__', normalizeFileURLPath: p => p, hideLinkTooltip() {},
         getActiveTab: () => state.tabs.find(t => t.id === state.activeTabId),
         syncTabFromGlobals(t) { Object.assign(t, { path: state.currentFilePath, currentMarkdownSource: state.currentMarkdownSource, navHistory: state.navHistory, navIndex: state.navIndex }); },
         renderTabs() {}, renderActiveTab: async () => {}, switchToTab: async id => { state.activeTabId = id; },
@@ -26,8 +27,8 @@ function navigation() {
         getPathDirname: () => '/', deriveTabTitle: p => p, syncEngineSelector() {},
         getScroller: () => ({ scrollTop: 0 }), saveCurrentScroll() {}, TouchRecentFile: () => recent.promise,
         ReadFile: path => { const read = deferred(); reads.set(path, read); return read.promise; },
-        __import: async () => ({ yieldToUI: async () => {} }), LogError: message => assert.fail(message), showToast() {},
-    }, ['loadFile', 'openPath', 'reloadCurrent', 'applyReloadedContent']);
+        __import: async () => ({ yieldToUI: async () => {} }), LogError: onError, showToast() {},
+    }, ['goBack', 'loadFile', 'openPath', 'reloadCurrent', 'applyReloadedContent']);
     function activateB() {
         state.activeTabId = b.id;
         state.currentFilePath = b.path;
@@ -161,8 +162,8 @@ test('saving while typing preserves the newer buffer and stays in edit mode', as
     let buffer = 'snapshot', exited = false;
     const write = deferred();
     const context = vm.createContext({
-        state, cmView: { state: { doc: { toString: () => buffer } } }, getActiveTab: () => a,
-        formatSaveDialogMessage: () => '', isMobilePlatform: () => false, SaveFile: (path, content) => { assert.equal(path, '/a.md'); assert.equal(content, 'snapshot'); return write.promise; },
+        state, trackEditSession, cmView: { state: { doc: { toString: () => buffer } } }, getActiveTab: () => a,
+        formatSaveDialogMessage: () => '', isMobilePlatform: () => false, SaveFileIfUnchanged: (path, content, original) => { assert.equal(original, "original"); assert.equal(path, '/a.md'); assert.equal(content, 'snapshot'); return write.promise; },
         showToast() {}, deriveTabTitle: () => 'a', getCurrentEditorText: () => buffer, getPathDirname: () => '/', syncEditorStateToBackend() {}, renderTabs() {},
         hasUnsavedEditorChanges: () => buffer !== state.editorOriginalContent,
         exitEditMode: async () => { exited = true; }, LogError: message => assert.fail(message),
@@ -262,4 +263,75 @@ test('rendering the tab strip does not send session snapshots', () => {
     }, ['renderTabs'], 'ensureTabDragBindings = () => {}; ensureMobileTabsModalBindings = () => {};');
     api.renderTabs();
     assert.equal(deliveries, 0);
+});
+
+test('failed back navigation leaves the active entry intact and can be retried', async () => {
+    const errors = [];
+    const h = navigation(message => errors.push(message));
+    h.state.navHistory.unshift({ path: '/missing.md', scroll: 120 });
+    h.state.navIndex = h.a.navIndex = 1;
+    const first = h.api.goBack();
+    h.reads.get('/missing.md').reject(new Error('missing'));
+    await first;
+    assert.equal(errors.length, 1);
+    assert.equal(h.state.navIndex, 1);
+    assert.equal(h.a.navIndex, 1);
+    assert.equal(h.state.currentFilePath, '/a.md');
+    const retry = h.api.goBack();
+    h.recent.resolve();
+    h.reads.get('/missing.md').resolve('restored');
+    await retry;
+    assert.equal(h.state.navIndex, 0);
+    assert.equal(h.state.currentFilePath, '/missing.md');
+    assert.equal(h.state.navHistory[0].scroll, 120);
+});
+
+test('late preview reads cannot replace the newer linked document', async () => {
+    const a = tab('a');
+    const state = { activeTabId: a.id, isEditing: true, editingSourcePath: a.path };
+    const reads = new Map();
+    const rendered = [];
+    const classes = { add() {}, remove() {} };
+    const api = controller('main-render.js', {
+        state, window: {}, el: { markdownContainer: { classList: classes }, htmlFrame: { classList: classes } },
+        document: { documentElement: { classList: { contains: () => false } } },
+        DEFAULT_CONTENT_FONT_SIZE: 16, mermaid: { initialize() {} }, getCurrentAccentColor: () => '',
+        getActiveTab: () => a, splitLinkTarget: pathPart => ({ pathPart }), getPathDirname: () => '/',
+        normalizeAppLocalFileHref: path => path, normalizeFileURLPath: path => path,
+        beginProgressTask: () => 1, finishProgressTask() {}, throwIfTaskCancelled() {}, updateProgress() {},
+        isBundledDocumentPath: () => false, render: content => rendered.push(content),
+        ReadFile(path) { const read = deferred(); reads.set(path, read); return read.promise; },
+    }, ['previewEditingLinkTarget'], 'renderMarkdown = render;');
+    const slow = api.previewEditingLinkTarget('/slow.md');
+    const fast = api.previewEditingLinkTarget('/fast.md');
+    reads.get('/fast.md').resolve('fast');
+    await fast;
+    reads.get('/slow.md').resolve('slow');
+    await slow;
+    assert.deepEqual(rendered, ['fast']);
+    assert.equal(a.linkedPreviewContent, 'fast');
+    assert.equal(state.editingPreviewPath, '/fast.md');
+});
+
+test('a delayed language import cannot reconfigure the next editor', async () => {
+    const source = fs.readFileSync(new URL('../src/main-editor.js', import.meta.url), 'utf8');
+    const language = source.slice(source.indexOf('let languageRequest ='), source.indexOf('export function enterEditMode(')).replace('export ', '');
+    const pending = deferred();
+    const applied = [];
+    let active = tab('a');
+    const state = { isEditing: true, currentFilePath: '/a.js' };
+    const update = vm.runInNewContext(language + '\nupdateEditorLanguageForPath', {
+        state, getActiveTab: () => active, cmView: { dispatch: spec => applied.push(spec.effects) },
+        documentTypeFromPath: path => path.endsWith('.js') ? 'code' : 'markdown',
+        basename: path => path, languages: [], languageCompartment: { reconfigure: support => support },
+        LanguageDescription: { matchFilename: () => ({ load: () => pending.promise }) },
+        markdownLanguage: {}, markdown: () => 'markdown',
+    });
+    const first = update('/a.js');
+    active = tab('b');
+    state.currentFilePath = active.path;
+    await update(active.path);
+    pending.resolve('javascript');
+    await first;
+    assert.deepEqual(applied, ['markdown']);
 });
