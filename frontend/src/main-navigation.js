@@ -4,7 +4,7 @@
  */
 
 import {
-    state, el, HOME_SCREEN_PATH, ABOUT_PATH, FEATURES_PATH, SHORTCUTS_PATH, THIRD_PARTY_NOTICES_PATH, WHATS_NEW_PATH,
+    state, el, getScroller, HOME_SCREEN_PATH, ABOUT_PATH, FEATURES_PATH, SHORTCUTS_PATH, THIRD_PARTY_NOTICES_PATH, WHATS_NEW_PATH,
     getPathDirname, normalizeFileURLPath, normalizeAppLocalFileHref,
     documentTypeFromPath, kindFromPath, splitLinkTarget,
     joinPath, syncEngineSelector, deriveTabTitle,
@@ -14,7 +14,7 @@ import {
 import { getActiveTab, syncTabFromGlobals, renderTabs, createAndSwitchToNewTab, switchToTab, saveCurrentScroll } from './main-tabs.js';
 import { loadBundledMarkdown } from './bundled-documents.js';
 import { syncEditorStateToBackend } from './main-session.js';
-import { renderActiveTab, hideLinkTooltip } from './main-render.js';
+import { renderActiveTab, hideLinkTooltip, scrollToAnchor } from './main-render.js';
 import { undoAction, redoAction, getUndoDepth, getRedoDepth, enterEditMode, getEditorSelectionSnapshot } from './main-editor.js';
 import {
     showToast, beginProgressTask, updateProgress,
@@ -289,17 +289,31 @@ export function updateNavButtons() {
     el.btnHome.disabled = false;
 }
 
+function moveInHistory(direction) {
+    const nextIndex = state.navIndex + direction;
+    const entry = state.navHistory[nextIndex];
+    if (!entry) return;
+
+    // The later entry describes the jump in both directions.
+    const jump = state.navHistory[Math.max(state.navIndex, nextIndex)];
+    saveCurrentScroll();
+    state.navIndex = nextIndex;
+    if (jump.anchor && entry.path === state.currentFilePath) {
+        hideLinkTooltip();
+        getScroller().scrollTop = entry.scroll;
+        syncTabFromGlobals(getActiveTab());
+        updateNavButtons();
+        return;
+    }
+    openPath(entry.path, { pushHistory: false });
+}
+
 export function goBack() {
     if (isActiveMarkdownEditTab()) {
         undoAction();
         return;
     }
-    if (state.navIndex > 0) {
-        saveCurrentScroll();
-        state.navIndex--;
-        const entry = state.navHistory[state.navIndex];
-        openPath(entry.path, { pushHistory: false });
-    }
+    moveInHistory(-1);
 }
 
 export function goForward() {
@@ -307,12 +321,7 @@ export function goForward() {
         redoAction();
         return;
     }
-    if (state.navIndex < state.navHistory.length - 1) {
-        saveCurrentScroll();
-        state.navIndex++;
-        const entry = state.navHistory[state.navIndex];
-        openPath(entry.path, { pushHistory: false });
-    }
+    moveInHistory(1);
 }
 
 export function goHome() {
@@ -546,8 +555,13 @@ export function resolveLink(rel, options = {}) {
     const { pathPart, anchor } = splitLinkTarget(rel);
 
     if (!pathPart && anchor) {
-        state.pendingAnchor = anchor;
-        import('./main-render.js').then(mod => mod.scrollToAnchor(anchor));
+        scrollToAnchor(anchor, () => {
+            if (state.isEditing) return;
+            pushCurrentHistory(state.currentFilePath);
+            state.navHistory[state.navIndex].anchor = anchor;
+            syncTabFromGlobals(getActiveTab());
+            updateNavButtons();
+        });
         return;
     }
 

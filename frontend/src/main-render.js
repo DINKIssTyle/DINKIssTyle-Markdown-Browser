@@ -15,6 +15,7 @@ import mermaid from 'mermaid';
 import hljs from './vendor/highlight.js/highlight.common.js';
 import { getCurrentAccentColor } from './main-theme.js';
 import { parseDocumentFrontMatter } from './frontmatter.mjs';
+import { findMarkdownHeading } from './markdown-anchor.mjs';
 import { isMermaidBlock, cleanMermaidSource, cleanupMermaidDomArtifacts } from './mermaid-helper.mjs';
 
 import {
@@ -1082,10 +1083,8 @@ async function postProcess(container = el.markdownContainer) {
             event.stopPropagation();
 
             if (href.startsWith('#')) {
-                const { anchor: targetAnchor } = splitLinkTarget(href);
-                if (targetAnchor) {
-                    state.pendingAnchor = targetAnchor;
-                    scrollToAnchor(targetAnchor);
+                if (href.length > 1) {
+                    import('./main-navigation.js').then(mod => mod.resolveLink(href));
                 }
                 return;
             }
@@ -1975,13 +1974,15 @@ async function renderMermaidSub(container = el.markdownContainer) {
 
 // ── Anchor Scrolling ───────────────────────────────────────
 
-export function scrollToAnchor(anchor) {
+export function scrollToAnchor(anchor, beforeScroll) {
     if (!anchor) return;
     const scope = state.currentDocumentType === 'html'
         ? el.htmlFrame.contentDocument
         : el.markdownContainer;
-    const target = scope?.querySelector?.(`#${CSS.escape(anchor)}, a[name="${CSS.escape(anchor)}"]`);
+    const target = scope?.querySelector?.(`#${CSS.escape(anchor)}, a[name="${CSS.escape(anchor)}"]`)
+        ?? (scope === el.markdownContainer && scope ? findMarkdownHeading(scope, anchor) : null);
     if (target) {
+        beforeScroll?.();
         target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } else {
         LogInfo(`anchor not found: ${anchor}`);
