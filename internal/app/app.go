@@ -1237,31 +1237,13 @@ func (a *App) OpenExternalURL(url string) error {
 		application.Mobile.OpenURL(url)
 		log.Printf("external-url: launched native mobile url=%s", url)
 		return nil
-	case "darwin":
-		err := exec.Command("open", url).Start()
-		if err != nil {
-			log.Printf("external-url: failed url=%s err=%v", url, err)
-			return err
-		}
-		log.Printf("external-url: launched url=%s", url)
-		return nil
-	case "windows":
-		err := exec.Command("cmd", "/c", "start", "", url).Start()
-		if err != nil {
-			log.Printf("external-url: failed url=%s err=%v", url, err)
-			return err
-		}
-		log.Printf("external-url: launched url=%s", url)
-		return nil
-	default:
-		err := exec.Command("xdg-open", url).Start()
-		if err != nil {
-			log.Printf("external-url: failed url=%s err=%v", url, err)
-			return err
-		}
-		log.Printf("external-url: launched url=%s", url)
-		return nil
 	}
+	if err := openDesktopURL(url); err != nil {
+		log.Printf("external-url: failed url=%s err=%v", url, err)
+		return err
+	}
+	log.Printf("external-url: launched url=%s", url)
+	return nil
 }
 
 // OpenExternalPath opens a local file or directory in the system shell.
