@@ -104,9 +104,14 @@ func (a *App) TranslateDocumentCopies(req TranslateDocumentRequest) (TranslatedD
 	if len(req.Languages) == 0 {
 		return TranslatedDocumentResult{}, fmt.Errorf("at least one language is required")
 	}
-	if strings.ToLower(strings.TrimSpace(req.AI.Provider)) != "apple" &&
-		(strings.TrimSpace(req.AI.Endpoint) == "" || strings.TrimSpace(req.AI.Model) == "") {
-		return TranslatedDocumentResult{}, fmt.Errorf("AI endpoint and model are required")
+	provider := strings.ToLower(strings.TrimSpace(req.AI.Provider))
+	if provider != "apple" {
+		if strings.TrimSpace(req.AI.Endpoint) == "" {
+			req.AI.Endpoint = defaultEndpointForAIProvider(provider)
+		}
+		if strings.TrimSpace(req.AI.Endpoint) == "" || strings.TrimSpace(req.AI.Model) == "" {
+			return TranslatedDocumentResult{}, fmt.Errorf("AI endpoint and model are required")
+		}
 	}
 
 	targets, err := a.GetTranslationTargets(sourcePath, req.Languages)
@@ -381,14 +386,18 @@ func (a *App) requestTranslationChunk(ctx context.Context, ai TranslationAIConfi
 }
 
 func (a *App) requestAIChat(ctx context.Context, ai TranslationAIConfig, systemPrompt string, userPrompt string, progressKind string, responseFormat map[string]string) (string, error) {
-	provider := strings.ToLower(strings.TrimSpace(ai.Provider))
-	if provider == "apple" {
+	switch strings.ToLower(strings.TrimSpace(ai.Provider)) {
+	case "apple":
 		return a.requestAppleIntelligenceChat(ctx, ai, systemPrompt, userPrompt)
-	}
-	if provider == "lmstudio" {
+	case "lmstudio":
 		return a.requestLMStudioChat(ctx, ai, systemPrompt, userPrompt, progressKind)
+	case "anthropic":
+		return a.requestAnthropicChat(ctx, ai, systemPrompt, userPrompt, progressKind, responseFormat)
+	case "omlx":
+		return a.requestOMLXChat(ctx, ai, systemPrompt, userPrompt, progressKind, responseFormat)
+	default:
+		return a.requestOpenAIChat(ctx, ai, systemPrompt, userPrompt, progressKind, responseFormat)
 	}
-	return a.requestOpenAIChat(ctx, ai, systemPrompt, userPrompt, progressKind, responseFormat)
 }
 
 func (a *App) requestOpenAIChat(ctx context.Context, ai TranslationAIConfig, systemPrompt string, userPrompt string, progressKind string, responseFormat map[string]string) (string, error) {
@@ -403,6 +412,9 @@ func (a *App) requestOpenAIChat(ctx context.Context, ai TranslationAIConfig, sys
 		"stream": true,
 		"store":  false,
 	}
+	if strings.EqualFold(strings.TrimSpace(ai.Provider), "omlx") {
+		payload["return_progress"] = true
+	}
 	if responseFormat != nil {
 		payload["response_format"] = responseFormat
 	}
@@ -413,12 +425,13 @@ func (a *App) requestOpenAIChat(ctx context.Context, ai TranslationAIConfig, sys
 	if err != nil {
 		return "", err
 	}
-	result, err := a.doOpenAIChatStream(ctx, endpoint, ai.Key, body, 300*time.Second, "translation")
+	result, err := a.doOpenAIChatStream(ctx, endpoint, ai.Key, body, 300*time.Second, progressKind)
 	if err == nil && strings.TrimSpace(result) != "" {
 		return result, nil
 	}
 	delete(payload, "stream")
 	delete(payload, "store")
+	delete(payload, "return_progress")
 	delete(payload, "response_format")
 	body, marshalErr := json.Marshal(payload)
 	if marshalErr != nil {
@@ -618,6 +631,12 @@ func (a *App) appendOpenAIStreamEvent(joined string, output *strings.Builder, pr
 	var raw map[string]any
 	if json.Unmarshal([]byte(joined), &raw) != nil {
 		return
+	}
+	if progress, ok := extractOMLXPromptProgress(raw); ok {
+		a.emit("ai:progress", map[string]any{
+			"label":    "Processing Prompt",
+			"progress": progress * 100,
+		})
 	}
 	for _, next := range extractOpenAIStreamContent(raw) {
 		output.WriteString(next)

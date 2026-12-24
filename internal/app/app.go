@@ -116,7 +116,7 @@ type AppSettings struct {
 	AIFIMModel               string            `json:"aiFimModel"`
 	AIFIMKey                 string            `json:"aiFimKey"`
 	AIFIMTemp                float64           `json:"aiFimTemp"`
-	AIGeneralProvider        string            `json:"aiGeneralProvider"` // "openai", "lmstudio", or "apple"
+	AIGeneralProvider        string            `json:"aiGeneralProvider"` // "openai", "lmstudio", "anthropic", "omlx", or "apple"
 	AISelectionContext       bool              `json:"aiSelectionContext"`
 	AIGithubCompatible       bool              `json:"aiGithubCompatible"`
 	AISupportAgent           bool              `json:"aiSupportAgent"`
@@ -960,7 +960,7 @@ func (a *App) getSettingsUnlocked() AppSettings {
 	settings.AIGeneralEnabled = true
 	settings.AIGeneralToolbarEnabled = true
 	settings.AIToolbarCollapsed = false
-	settings.AIGeneralProvider = "lmstudio" // "openai" | "lmstudio" | "apple"
+	settings.AIGeneralProvider = "lmstudio" // "openai" | "lmstudio" | "anthropic" | "omlx" | "apple"
 	settings.AIGeneralTemp = 0.0
 	settings.AIFIMEnabled = true
 	settings.AIFIMToolbarEnabled = false
@@ -997,7 +997,7 @@ func (a *App) saveSettingsUnlocked(settings AppSettings) {
 
 func normalizeSettings(settings *AppSettings) {
 	switch settings.AIGeneralProvider {
-	case "openai", "lmstudio", "apple":
+	case "openai", "lmstudio", "anthropic", "omlx", "apple":
 	default:
 		settings.AIGeneralProvider = "lmstudio"
 	}
@@ -1339,6 +1339,14 @@ func (a *App) MakeAIRequest(endpoint string, headers map[string]string, body str
 	defer cancel()
 	defer a.finishAIRequest(requestID)
 
+	var bodyMeta struct {
+		Model          string `json:"model"`
+		ReturnProgress bool   `json:"return_progress"`
+	}
+	if json.Unmarshal([]byte(body), &bodyMeta) == nil && bodyMeta.ReturnProgress && strings.TrimSpace(bodyMeta.Model) != "" {
+		a.ensureOMLXModelLoaded(ctx, endpoint, headers, bodyMeta.Model)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, strings.NewReader(body))
 	if err != nil {
 		return "", err
@@ -1387,12 +1395,29 @@ func (a *App) readOpenAICompatibleAIStream(body io.Reader) (string, error) {
 	reader := bufio.NewReader(body)
 	var eventData []string
 
+	sawProgress := false
+	receivedMessage := false
 	appendEvent := func(joined string) {
 		var raw map[string]any
 		if json.Unmarshal([]byte(joined), &raw) != nil {
 			return
 		}
+		if progress, ok := extractOMLXPromptProgress(raw); ok {
+			sawProgress = true
+			a.emit("ai:progress", map[string]any{
+				"label":    "Processing Prompt",
+				"progress": progress * 100,
+			})
+		}
 		for _, next := range extractOpenAIStreamContent(raw) {
+			if sawProgress && !receivedMessage {
+				receivedMessage = true
+				a.emit("ai:progress", map[string]any{
+					"label":    "Receiving processing...",
+					"progress": 100,
+					"loading":  true,
+				})
+			}
 			fullResponse.WriteString(next)
 			a.emit("ai:delta", map[string]any{
 				"kind": "message",
@@ -1589,10 +1614,12 @@ func normalizeAIEndpointBase(endpoint string) string {
 	}
 	endpoint = strings.TrimRight(endpoint, "/")
 	suffixes := []string{
+		"/admin/api/models",
 		"/api/v1/models/unload",
 		"/v1/models/unload",
 		"/api/v1/models",
 		"/v1/models",
+		"/v1/messages",
 		"/api/v1/chat",
 		"/v1/chat/completions",
 		"/api/v1",
@@ -1659,7 +1686,7 @@ func normalizeAIModelInfo(raw json.RawMessage) (AIModelInfo, bool) {
 		nestedString(item, "metadata", "type"),
 		nestedString(item, "model_info", "type"),
 	)))
-	if modelType != "" && modelType != "llm" {
+	if modelType != "" && modelType != "llm" && modelType != "model" {
 		return AIModelInfo{}, false
 	}
 

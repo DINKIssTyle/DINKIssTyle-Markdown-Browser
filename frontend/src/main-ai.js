@@ -15,7 +15,7 @@ import {
     syncRestoreWindowStateControl,
     syncScrollbarSettingsControls,
 } from './main-settings.js';
-import { GetSettings, MakeAIRequest, MakeLMStudioRequest, MakeAppleIntelligenceRequest, GetAppleIntelligenceStatus, GetAIModelCatalog, GetAIModelList, UnloadAIModel, CancelAIRequest, GetSystemFonts } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
+import { GetSettings, MakeAIRequest, MakeLMStudioRequest, MakeAnthropicRequest, MakeAppleIntelligenceRequest, GetAppleIntelligenceStatus, GetAIModelCatalogForProvider, GetAIModelList, UnloadAIModelForProvider, CancelAIRequest, GetSystemFonts } from '../bindings/dinkisstyle-markdown-browser/internal/app/app';
 import { EventsOn } from './wails-runtime';
 import { cmView } from './editor-view.js';
 import { EDITOR_TOKEN_COLOR_FIELDS, EDITOR_TOKEN_COLOR_PRESETS, getEditorDefaultTokenColors, getEditorDefaultBackgroundColor, applyEditorTokenColors, applyEditorBackgroundColor } from './editor-appearance.js';
@@ -132,6 +132,57 @@ const AI_EDIT_RULES = Object.freeze({
 });
 
 const APPLE_INTELLIGENCE_PLATFORMS = new Set(['darwin', 'ios']);
+const ANTHROPIC_API_VERSION = "2023-06-01";
+const ANTHROPIC_DEFAULT_MAX_TOKENS = 8192;
+const AI_PROVIDER_DEFAULTS = Object.freeze({
+    openai: {
+        endpoint: "",
+        endpointPlaceholder: "localhost:11434",
+        keyPlaceholder: "Bearer token",
+    },
+    lmstudio: {
+        endpoint: "http://127.0.0.1:1234",
+        endpointPlaceholder: "http://127.0.0.1:1234",
+        keyPlaceholder: "Bearer token",
+    },
+    anthropic: {
+        endpoint: "https://api.anthropic.com",
+        endpointPlaceholder: "https://api.anthropic.com",
+        keyPlaceholder: "sk-ant-...",
+    },
+    omlx: {
+        endpoint: "http://127.0.0.1:8000",
+        endpointPlaceholder: "http://127.0.0.1:8000",
+        keyPlaceholder: "Optional for local server",
+    },
+});
+const KNOWN_PROVIDER_DEFAULT_ENDPOINTS = new Set(
+    Object.values(AI_PROVIDER_DEFAULTS)
+        .map(item => item.endpoint)
+        .filter(Boolean)
+        .map(url => url.replace(/\/+$/, "").toLowerCase())
+);
+
+function getProviderDefaultEndpoint(provider) {
+    return AI_PROVIDER_DEFAULTS[provider]?.endpoint || "";
+}
+
+function resolveProviderEndpoint(provider, endpointValue = "") {
+    const sanitized = sanitizeAIEndpoint(endpointValue);
+    if (sanitized) return sanitized;
+    if (provider === 'anthropic' || provider === 'omlx') {
+        return getProviderDefaultEndpoint(provider);
+    }
+    return "";
+}
+
+function shouldAutoRefreshModelsForProvider(provider) {
+    if (provider === 'lmstudio' || provider === 'omlx') return true;
+    if (provider === 'anthropic') {
+        return !!sanitizeAIHeaderValue(el.aiGeneralKey?.value || window.aiState?.generalKey || "");
+    }
+    return false;
+}
 
 function isAppleIntelligencePlatform() {
     return APPLE_INTELLIGENCE_PLATFORMS.has(platform);
@@ -1488,7 +1539,7 @@ export function openSettings(activeTab = lastSettingsTab) {
     resetSettingsPasswordVisibility();
     syncAISettingsSections();
     syncGeneralModelControl();
-    if (el.aiGeneralProvider.value === 'lmstudio') {
+    if (shouldAutoRefreshModelsForProvider(el.aiGeneralProvider.value)) {
         refreshLMStudioModels({ keepOpen: false });
     }
     void refreshAppleIntelligenceStatus();
@@ -2397,8 +2448,28 @@ async function runAIRequestJob(job) {
         if (job.temperature > 0) payload.temperature = job.temperature;
 
         resultText = await MakeLMStudioRequest(endpoint, job.headers, JSON.stringify(payload));
+    } else if (job.provider === "anthropic") {
+        let base = (endpoint || AI_PROVIDER_DEFAULTS.anthropic.endpoint).replace(/\/+$/, "");
+        base = base.replace(/\/v1\/messages$/, "").replace(/\/v1$/, "");
+        endpoint = base + "/v1/messages";
+
+        const payload = {
+            model: job.model,
+            max_tokens: ANTHROPIC_DEFAULT_MAX_TOKENS,
+            messages: [
+                { role: "user", content: job.contextualPrompt }
+            ],
+            stream: true,
+        };
+        if (job.systemPrompt) {
+            payload.system = job.systemPrompt;
+        }
+        if (job.temperature > 0) payload.temperature = job.temperature;
+
+        resultText = await MakeAnthropicRequest(endpoint, job.headers, JSON.stringify(payload));
     } else {
-        let base = endpoint.replace(/\/$/, "");
+        let base = (endpoint || (job.provider === "omlx" ? AI_PROVIDER_DEFAULTS.omlx.endpoint : "")).replace(/\/+$/, "");
+        base = base.replace(/\/v1\/chat\/completions$/, "");
         if (!base.endsWith("/v1")) {
             base = base + "/v1";
         }
@@ -2413,6 +2484,7 @@ async function runAIRequestJob(job) {
             stream: true,
             store: false
         };
+        if (job.provider === "omlx") payload.return_progress = true;
         if (job.temperature > 0) payload.temperature = job.temperature;
 
         const responseJson = await MakeAIRequest(endpoint, job.headers, JSON.stringify(payload));
@@ -2520,12 +2592,14 @@ async function sendPrompt() {
         clearSupportAgentPrompt();
     }
 
-    let endpoint = sanitizeAIEndpoint(window.aiState.generalEndpoint);
-    if (window.aiState.generalProvider !== 'apple' && !endpoint.startsWith("http")) endpoint = `http://${endpoint}`;
+    const provider = window.aiState.generalProvider || 'openai';
+    let endpoint = resolveProviderEndpoint(provider, window.aiState.generalEndpoint);
+    if (provider !== 'apple' && endpoint && !endpoint.startsWith("http")) endpoint = `http://${endpoint}`;
 
-    const headers = { "Content-Type": "application/json" };
-    const generalKey = sanitizeAIHeaderValue(window.aiState.generalKey);
-    if (generalKey) headers["Authorization"] = `Bearer ${generalKey}`;
+    const headers = {
+        "Content-Type": "application/json",
+        ...getGeneralAIHeaders(provider, window.aiState.generalKey || ""),
+    };
 
     enqueueAIRequest({
         id: ++nextAIQueueJobId,
@@ -2714,8 +2788,19 @@ function syncAISettingsSections() {
 
 function handleGeneralProviderChange() {
     closeGeneralModelPopover();
+    const provider = el.aiGeneralProvider.value;
+    if (el.aiGeneralEndpoint && provider !== 'apple') {
+        const current = sanitizeAIEndpoint(el.aiGeneralEndpoint.value).replace(/\/+$/, "").toLowerCase();
+        const nextDefault = getProviderDefaultEndpoint(provider);
+        if (nextDefault && (!current || KNOWN_PROVIDER_DEFAULT_ENDPOINTS.has(current))) {
+            el.aiGeneralEndpoint.value = nextDefault;
+        }
+    }
+    lmStudioModels = [];
+    lmStudioModelsError = "";
+    renderLMStudioModelPicker();
     syncGeneralModelControl();
-    if (el.aiGeneralProvider.value === 'lmstudio') {
+    if (shouldAutoRefreshModelsForProvider(provider)) {
         refreshLMStudioModels({ keepOpen: false });
     }
     void refreshAppleIntelligenceStatus();
@@ -2727,12 +2812,20 @@ function handleGeneralEndpointChange() {
 }
 
 function syncGeneralModelControl() {
-    const useAppleIntelligence = isAppleIntelligenceProvider();
+    const provider = el.aiGeneralProvider?.value || 'openai';
+    const useAppleIntelligence = isAppleIntelligenceProvider(provider);
     const usePicker = !useAppleIntelligence;
+    const defaults = AI_PROVIDER_DEFAULTS[provider] || AI_PROVIDER_DEFAULTS.openai;
     el.aiGeneralEndpointField?.classList.toggle('hidden', useAppleIntelligence);
     el.aiGeneralModelField?.classList.toggle('hidden', useAppleIntelligence);
     el.aiGeneralKeyField?.classList.toggle('hidden', useAppleIntelligence);
     el.aiAppleIntelligenceStatus?.classList.toggle('hidden', !useAppleIntelligence);
+    if (el.aiGeneralEndpoint) {
+        el.aiGeneralEndpoint.placeholder = defaults.endpointPlaceholder;
+    }
+    if (el.aiGeneralKey) {
+        el.aiGeneralKey.placeholder = defaults.keyPlaceholder;
+    }
     if (el.aiGeneralProviderBadge) {
         el.aiGeneralProviderBadge.textContent = useAppleIntelligence ? 'On-device model' : 'Instruct model';
     }
@@ -2777,7 +2870,8 @@ async function refreshAppleIntelligenceStatus() {
 
 async function refreshLMStudioModels({ keepOpen = false } = {}) {
     if (isAppleIntelligenceProvider()) return;
-    const endpointValue = sanitizeAIEndpoint(el.aiGeneralEndpoint?.value || "");
+    const provider = el.aiGeneralProvider?.value || window.aiState?.generalProvider || 'openai';
+    const endpointValue = resolveProviderEndpoint(provider, el.aiGeneralEndpoint?.value || "");
     if (!endpointValue) {
         lmStudioModels = [];
         lmStudioModelsLoading = false;
@@ -2791,7 +2885,7 @@ async function refreshLMStudioModels({ keepOpen = false } = {}) {
     renderLMStudioModelPicker();
 
     try {
-        lmStudioModels = await fetchModelCatalogWithFallback(endpointValue, getGeneralAIHeaders());
+        lmStudioModels = await fetchModelCatalogWithFallback(endpointValue, getGeneralAIHeaders(provider), provider);
     } catch (err) {
         console.error("AI model list error", err);
         lmStudioModels = [];
@@ -2881,9 +2975,16 @@ export function sanitizeAIModelName(value) {
         .trim();
 }
 
-function getGeneralAIHeaders() {
+function getGeneralAIHeaders(provider = el.aiGeneralProvider?.value || window.aiState?.generalProvider || 'openai', apiKeyOverride = null) {
     const headers = {};
-    const key = sanitizeAIHeaderValue(el.aiGeneralKey?.value || window.aiState?.generalKey || "");
+    const key = sanitizeAIHeaderValue(apiKeyOverride !== null ? apiKeyOverride : (el.aiGeneralKey?.value || window.aiState?.generalKey || ""));
+    if (provider === 'anthropic') {
+        headers['anthropic-version'] = ANTHROPIC_API_VERSION;
+        if (key) {
+            headers['x-api-key'] = key;
+        }
+        return headers;
+    }
     if (key) {
         headers.Authorization = `Bearer ${key}`;
     }
@@ -2983,11 +3084,13 @@ async function unloadGeneralModelInstance(instanceID) {
     try {
         unloadingInstanceId = instanceID;
         renderLMStudioModelPicker();
-        await UnloadAIModel(el.aiGeneralEndpoint.value.trim(), getGeneralAIHeaders(), instanceID);
+        const provider = el.aiGeneralProvider?.value || window.aiState?.generalProvider || 'openai';
+        const endpointValue = resolveProviderEndpoint(provider, el.aiGeneralEndpoint?.value || "");
+        await UnloadAIModelForProvider(provider, endpointValue, getGeneralAIHeaders(provider), instanceID);
         showToast("Model unloaded.");
         await refreshLMStudioModels({ keepOpen: true });
     } catch (err) {
-        console.error("LM Studio unload error", err);
+        console.error("AI model unload error", err);
         showToast(`Unload failed: ${err?.message || err}`);
     } finally {
         unloadingInstanceId = "";
@@ -2995,10 +3098,10 @@ async function unloadGeneralModelInstance(instanceID) {
     }
 }
 
-async function fetchModelCatalogWithFallback(endpointValue, headers) {
-    const models = await GetAIModelCatalog(endpointValue, headers);
+async function fetchModelCatalogWithFallback(endpointValue, headers, provider = 'openai') {
+    const models = await GetAIModelCatalogForProvider(provider, endpointValue, headers);
     const normalized = Array.isArray(models) ? models.filter(model => model?.id) : [];
-    if (normalized.length > 0) {
+    if (normalized.length > 0 || provider === 'anthropic' || provider === 'omlx') {
         return normalized;
     }
 

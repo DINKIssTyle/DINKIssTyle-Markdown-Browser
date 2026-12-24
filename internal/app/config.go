@@ -7,4 +7,4 @@ package app
 
 const AppName = "DKST Markdown Browser"
 
-var AppVersion = "3.1.0"
+var AppVersion = "3.1.1"

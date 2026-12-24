@@ -44,9 +44,14 @@ func (a *App) SpellCheckDocument(req SpellCheckRequest) (SpellCheckResult, error
 	if strings.TrimSpace(content) == "" {
 		return SpellCheckResult{}, fmt.Errorf("document content is empty")
 	}
-	if strings.ToLower(strings.TrimSpace(req.AI.Provider)) != "apple" &&
-		(strings.TrimSpace(req.AI.Endpoint) == "" || strings.TrimSpace(req.AI.Model) == "") {
-		return SpellCheckResult{}, fmt.Errorf("AI endpoint and model are required")
+	provider := strings.ToLower(strings.TrimSpace(req.AI.Provider))
+	if provider != "apple" {
+		if strings.TrimSpace(req.AI.Endpoint) == "" {
+			req.AI.Endpoint = defaultEndpointForAIProvider(provider)
+		}
+		if strings.TrimSpace(req.AI.Endpoint) == "" || strings.TrimSpace(req.AI.Model) == "" {
+			return SpellCheckResult{}, fmt.Errorf("AI endpoint and model are required")
+		}
 	}
 
 	ctx, cancel, requestID := a.beginAIRequest()

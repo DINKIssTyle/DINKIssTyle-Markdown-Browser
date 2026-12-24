@@ -975,7 +975,11 @@ function getTranslationAIConfig() {
         return { error: "General AI is disabled in AI Settings." };
     }
     const provider = aiState.generalProvider || "openai";
-    const endpoint = String(aiState.generalEndpoint || "").trim();
+    let endpoint = String(aiState.generalEndpoint || "").trim();
+    if (!endpoint) {
+        if (provider === 'anthropic') endpoint = "https://api.anthropic.com";
+        else if (provider === 'omlx') endpoint = "http://127.0.0.1:8000";
+    }
     const model = String(aiState.generalModel || "").trim();
     if (provider !== 'apple' && (!endpoint || !model)) {
         return { error: "Set a General AI endpoint and model before translating." };
